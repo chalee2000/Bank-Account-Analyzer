@@ -10,7 +10,9 @@ import { parseBaacDetails } from '../../src/ingest/details';
 import { consolidate } from '../../src/ingest/consolidate';
 import { bankFromBotCode, bankFromCell, normalizeAccountForBank, normalizeBank } from '../../src/core/normalize';
 import { DEFAULT_SETTINGS } from '../../src/core/types';
-import { baacLikeFile, gsbLikeFile, gsbOps, kbankLikeFile, ktbLikeFile, stdExportLikeFile, stdOps } from '../helpers/bankSamples';
+import {
+  baacLikeFile, gsbLikeFile, gsbOps, kbankLikeFile, ktbLikeFile, stdExportLikeFile, stdOps, TTB_OWNER_NAME, TTB_OWNER_NO, ttbLikeFile, ttbOps,
+} from '../helpers/bankSamples';
 import { KKP_OWNER_NAME, KKP_OWNER_NO, kkpItems, kkpOps } from '../helpers/kkpSample';
 import { KKP_COLUMNS, tableFromKnownLayout } from '../../src/ingest/pdfLayouts';
 import type { TextItem } from '../../src/ingest/tableFromItems';
@@ -170,6 +172,47 @@ describe('ออมสิน (ไฟล์ส่งออกมาตรฐา�
     expect(ts).toEqual([...ts].sort((a, b) => a - b));
     expect(parsed.rows.map((r) => r.seq)).toEqual(parsed.rows.map((_, i) => i));
     expect(parsed.stats.notes.join(' ')).toContain('ลำดับรายการในไฟล์');
+  });
+});
+
+describe('ทีทีบี (ไฟล์ส่งออกมาตรฐาน หัวตารางตัวพิมพ์ใหญ่ + TXNO เป็นรหัสประเภทรายการ)', () => {
+  it('ตรวจรูปแบบจากหัวตารางตัวพิมพ์ใหญ่ ระบุธนาคารในป้าย และไม่เก็บ "-" เป็นเลขที่หนังสือ', async () => {
+    const { mapping, owner } = await run(await ttbLikeFile());
+    expect(mapping.format).toBe('std-export');
+    expect(owner.formatLabel).toContain('ไฟล์ส่งออกมาตรฐานจากธนาคาร — ทีทีบี');
+    expect(owner).toMatchObject({ bank: 'TTB', number: TTB_OWNER_NO, name: TTB_OWNER_NAME });
+    expect(owner.meta?.['เลขที่หนังสือขอข้อมูล']).toBeUndefined();
+    expect(owner.meta).toMatchObject({ 'วันที่หนังสือขอข้อมูล': '02/04/2568', 'วันที่ธนาคารตรวจค้นข้อมูล (checkdate)': '01/04/2568' });
+  });
+
+  it('TXNO ที่ซ้ำไม่กี่ค่าทั้งไฟล์ = รหัสประเภทรายการ: ต่อท้ายคำอธิบาย ไม่ใช่เลขอ้างอิง', async () => {
+    const { mapping, parsed } = await run(await ttbLikeFile());
+    expect(mapping.reference).toBeUndefined();
+    expect(parsed.rows.every((r) => r.reference === undefined)).toBe(true);
+    expect(parsed.rows[0]!.description).toBe('โอน 2711');
+  });
+
+  it('เบอร์โทร/อีเมลที่เหมือนกันทุกแถวเก็บเป็นข้อมูลบัญชี ไม่ใช่หลักฐานรายธุรกรรม', async () => {
+    const { owner, parsed } = await run(await ttbLikeFile());
+    expect(owner.meta?.['เบอร์โทรศัพท์ (ช่อง telephone — ค่าเดียวกันทุกรายการ)']).toBe('0800000001, 0800000002');
+    expect(owner.meta?.['อีเมล (ช่อง email — ค่าเดียวกันทุกรายการ)']).toBe('owner@example.com');
+    expect(parsed.rows.some((r) => r.extra?.phone || r.extra?.email)).toBe(false);
+    // IP ต่างกันรายรายการ ยังเป็นหลักฐานรายธุรกรรมตามเดิม
+    expect(parsed.rows.filter((r) => r.extra?.ip === '198.51.100.7')).toHaveLength(9);
+  });
+
+  it('ชนิดรายการ: "อื่นๆ" 10 บาทที่คู่กับการกดเงินตู้ = ค่าธรรมเนียม ส่วน "อื่นๆ" ที่ไม่คู่กับการถอนคงเป็นรายการอื่น', async () => {
+    const { parsed } = await run(await ttbLikeFile());
+    expect(parsed.rows.map((r) => r.kind)).toEqual(ttbOps().map((o) => o.kind));
+    expect(parsed.stats.balanceMismatches).toBe(0);
+    expect(parsed.stats.notes.join(' ')).toContain('เป็นค่าธรรมเนียม');
+  });
+
+  it('ธนาคารเจ้าของเครื่อง KKBA = เกียรตินาคินภัทร · เลขบัญชีที่ปิดบังเหลือ 4 หลักคงไว้ตามที่ธนาคารให้', async () => {
+    const { parsed } = await run(await ttbLikeFile());
+    const kkp = parsed.rows.find((r) => r.cp.bank === 'KKP')!;
+    expect(kkp.extra).toMatchObject({ atmId: 'I000000B069B0009', atmBank: 'เกียรตินาคินภัทร' });
+    expect(parsed.rows.find((r) => r.cp.bank === 'BBL')!.cp).toMatchObject({ number: 'X4321', name: 'นาย ปิดบัง เลขบัญชี' });
   });
 });
 

@@ -26,6 +26,10 @@ const PAYMENT_RE = /ชำระ|payment|\bbill\b|บัตรเครดิต
 const OUT_WORDS = /ถอน|โอนออก|โอนเงินออก|โอนไป|จ่าย|ชำระ|หัก|withdraw|debit|payment|transfer\s*out|ซื้อ|เติมเงิน|ค่าธรรมเนียม/i;
 const IN_WORDS = /ฝาก|รับโอน|โอนเข้า|โอนเงินเข้า|รับเงิน|ดอกเบี้ย|deposit|credit|transfer\s*in|เงินเข้า|คืนเงิน|refund/i;
 
+/** ค่าธรรมเนียมที่คู่กับการถอนเงินสด: ยอดสูงสุดและช่วงเวลาห่างจากรายการถอน */
+const FEE_MAX = 50;
+const FEE_WINDOW_MS = 120_000;
+
 function cell(row: string[], idx: number | undefined): string {
   if (idx === undefined || idx < 0) return '';
   return (row[idx] ?? '').trim();
@@ -509,6 +513,21 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
       flags,
       minConfidence: d.minConf,
     });
+  }
+
+  // ไฟล์ส่งออกมาตรฐาน: รายการ "อื่นๆ" ยอดเล็กที่ไม่มีคู่บัญชี เกิดภายใน 2 นาทีจากการถอนเงินสดที่ตู้ = ค่าธรรมเนียม (เช่น กดเงินตู้ต่างธนาคาร)
+  if (mapping.format === 'std-export') {
+    const cashTs = out.filter((r) => r.kind === 'cash_withdrawal').map((r) => r.ts);
+    let fees = 0;
+    for (const r of out) {
+      if (r.kind !== 'other' || r.direction !== 'out' || r.cp.number || r.cp.name || r.amount > FEE_MAX) continue;
+      if (!cashTs.some((t) => Math.abs(t - r.ts) <= FEE_WINDOW_MS)) continue;
+      r.kind = 'fee';
+      fees++;
+    }
+    if (fees) {
+      notes.push(`จัด ${fees} รายการ "อื่นๆ" ยอดไม่เกิน ${FEE_MAX} บาทที่ไม่มีคู่บัญชีและเกิดภายใน 2 นาทีจากการถอนเงินสดที่ตู้ เป็นค่าธรรมเนียม (เช่น ค่ากดเงินตู้ต่างธนาคาร) — อนุมานจากโครงสร้างของรายการ ไม่ใช่รหัสของธนาคาร`);
+    }
   }
 
   if (balanceChecked > 0 && balanceMismatches > 0) {

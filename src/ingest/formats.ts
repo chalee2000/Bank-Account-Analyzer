@@ -2,7 +2,8 @@
 // รูปแบบที่ไม่รู้จักจะได้ null แล้ว detectColumns เดาแบบทั่วไปแทน (ผู้ใช้แก้การจับคู่คอลัมน์ได้เสมอ)
 //
 // รูปแบบที่รองรับ (ตรวจกับไฟล์ตัวอย่างจริงที่ผู้ใช้ให้มา):
-//  - std-export        ไฟล์ส่งออกมาตรฐานที่ธนาคารส่งให้เจ้าหน้าที่ (หัวตาราง setid, letterid, txdate, fromaccountno …) เช่น SCB
+//  - std-export        ไฟล์ส่งออกมาตรฐานที่ธนาคารส่งให้เจ้าหน้าที่ (หัวตาราง setid, letterid, txdate, fromaccountno …) เช่น SCB, ทีทีบี
+//                      (ทีทีบี: หัวตารางตัวพิมพ์ใหญ่ ช่อง txno เป็นรหัสประเภทรายการ 4 หลัก ไม่ใช่เลขอ้างอิง เบอร์โทร/อีเมลซ้ำทุกแถว)
 //  - gsb-export        ไฟล์ส่งออกมาตรฐานของออมสิน (รหัสธนาคาร 030): ช่อง txtype มีแค่ ฝาก/ถอน ส่วนชนิดรายการอยู่ในรหัสช่อง note
 //  - from-to-statement รายการเดินบัญชีที่มีคอลัมน์ต้นทาง/ปลายทาง + ถอน/ฝาก แยกกัน เช่น กสิกรไทย
 //  - baac-detail       รายการเคลื่อนไหวธุรกรรมของ ธ.ก.ส. (จำนวนเงินคอลัมน์เดียว ทิศทางดูจากยอดคงเหลือ)
@@ -10,7 +11,7 @@
 //  - kkp-statement     PDF "รายละเอียดการทำธุรกรรมทางบัญชี" ของเกียรตินาคินภัทร (TRAN TYPE Credit/Debit + FROM/TO) — อ่านตารางด้วย pdfLayouts.ts
 
 import type { EvidenceKey, TxnExtra, TxnKind } from '../core/types';
-import { bankFromBotCode, bankFromCell, normalizeAccountForBank, normalizeBank } from '../core/normalize';
+import { bankDisplay, bankFromBotCode, bankFromCell, normalizeAccountForBank, normalizeBank } from '../core/normalize';
 import { normalizeHeader } from './text';
 import type { ColumnMapping, FormatId, OwnerSuggestion, PartyCols, RawTable } from './types';
 
@@ -82,6 +83,40 @@ function preambleMeta(rows: string[][], headerRow: number): Record<string, strin
 // std-export
 
 const STD_REQUIRED = ['txdate', 'txtime', 'txtype', 'fromaccountno', 'toaccountno', 'deposit', 'withdrawal', 'balance'];
+const EMPTY_RE = /^[-–—\s]*$/;
+
+/** ค่าในคอลัมน์ซ้ำกันเกือบทั้งไฟล์ (เช่น เบอร์โทร/อีเมลที่ผูกกับบัญชี) → คืนค่านั้น; ไม่เช่นนั้น undefined */
+function constantValue(rows: string[][], start: number, col: number | undefined): string | undefined {
+  if (col === undefined) return undefined;
+  const vals = new Set<string>();
+  let n = 0;
+  let total = 0;
+  for (let i = start; i < rows.length; i++) {
+    if (!rows[i]!.some(Boolean)) continue;
+    total++;
+    const v = cellAt(rows[i]!, col);
+    if (EMPTY_RE.test(v)) continue;
+    n++;
+    vals.add(v);
+    if (vals.size > 1) return undefined;
+  }
+  return n >= 20 && n >= total * 0.9 ? [...vals][0] : undefined;
+}
+
+/** ช่อง txno เป็น "รหัสประเภทรายการ" (ค่าสั้น ซ้ำไม่กี่แบบทั้งไฟล์) ไม่ใช่เลขอ้างอิงรายรายการ */
+function isTypeCode(rows: string[][], start: number, col: number | undefined): boolean {
+  if (col === undefined) return false;
+  const vals = new Set<string>();
+  let n = 0;
+  for (let i = start; i < rows.length; i++) {
+    const v = cellAt(rows[i]!, col);
+    if (!v) continue;
+    if (v.length > 8) return false;
+    n++;
+    vals.add(v);
+  }
+  return n >= 30 && vals.size <= Math.max(12, n * 0.02);
+}
 
 function matchStdExport(rows: string[][], r: number, h: string[]): FormatMatch | null {
   if (!STD_REQUIRED.every((k) => h.includes(k))) return null;
@@ -117,8 +152,29 @@ function matchStdExport(rows: string[][], r: number, h: string[]): FormatMatch |
     if (v) owners.add(v);
   }
   const meta: Record<string, string> = {};
-  const letter = cellAt(first ?? [], at('letterid'));
-  if (letter) meta['เลขที่หนังสือขอข้อมูล'] = letter;
+  const metaCell = (col: string, label: string) => {
+    const v = cellAt(first ?? [], at(col));
+    if (!EMPTY_RE.test(v)) meta[label] = v; // "-" = ไม่มีค่า
+  };
+  metaCell('letterid', 'เลขที่หนังสือขอข้อมูล');
+  metaCell('letterdate', 'วันที่หนังสือขอข้อมูล');
+  metaCell('checkdate', 'วันที่ธนาคารตรวจค้นข้อมูล (checkdate)');
+  // ทีทีบี: txno คือรหัสประเภทรายการ (เช่น 2602 ถอนที่ตู้, 2711 รับโอน) → ต่อท้ายคำอธิบายแทนการเป็นเลขอ้างอิง
+  if (isTypeCode(rows, r + 1, at('txno'))) {
+    mapping.reference = undefined;
+    mapping.extra = [at('txno')!];
+  }
+  // เบอร์โทร/อีเมลที่เหมือนกันทุกรายการ = ข้อมูลติดต่อที่ผูกกับบัญชี ไม่ใช่หลักฐานรายธุรกรรม → เก็บเป็นข้อมูลบัญชี
+  const contacts: [EvidenceKey, string, string][] = [
+    ['phone', 'telephone', 'เบอร์โทรศัพท์ (ช่อง telephone — ค่าเดียวกันทุกรายการ)'],
+    ['email', 'email', 'อีเมล (ช่อง email — ค่าเดียวกันทุกรายการ)'],
+  ];
+  for (const [key, col, label] of contacts) {
+    const v = constantValue(rows, r + 1, at(col));
+    if (v === undefined) continue;
+    meta[label] = v.split(/\s*;\s*/).filter(Boolean).join(', ');
+    delete mapping.evidence?.[key];
+  }
   const notes: string[] = [];
   if (owners.size > 1) {
     notes.push(`ไฟล์นี้มีรายการของ ${owners.size} บัญชี (คอลัมน์ accountno) — นำเข้าเป็นบัญชีเดียวจะปะปนกัน แนะนำแยกไฟล์ต่อบัญชีก่อนนำเข้า`);
@@ -128,10 +184,8 @@ function matchStdExport(rows: string[][], r: number, h: string[]): FormatMatch |
   // แล้วจัดประเภทจากโครงสร้างของแถว (มีบัญชีคู่โอนหรือไม่ ตู้ของธนาคารใด) ใน formatKind
   if (bank === 'GSB') {
     const note = at('note');
-    if (note !== undefined) mapping.extra = [note];
+    if (note !== undefined) mapping.extra = [...(mapping.extra ?? []), note];
     mapping.format = 'gsb-export';
-    const checked = cellAt(first ?? [], at('checkdate'));
-    if (checked) meta['วันที่ธนาคารตรวจค้นข้อมูล (checkdate)'] = checked;
     return {
       id: 'gsb-export',
       label: 'ออมสิน — ไฟล์ส่งออกมาตรฐาน (accountno / txdate / fromaccountno … + รหัสรายการ)',
@@ -148,7 +202,7 @@ function matchStdExport(rows: string[][], r: number, h: string[]): FormatMatch |
   }
   return {
     id: 'std-export',
-    label: 'ไฟล์ส่งออกมาตรฐานจากธนาคาร (setid / letterid / fromaccountno …)',
+    label: `ไฟล์ส่งออกมาตรฐานจากธนาคาร${bank ? ` — ${bankDisplay(bank)}` : ''} (setid / letterid / fromaccountno …)`,
     mapping,
     owner: {
       bank,

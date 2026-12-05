@@ -230,6 +230,85 @@ export async function gsbLikeFile(): Promise<File> {
 }
 
 // ----------------------------------------------------------------------------------------------
+// ทีทีบี: ไฟล์ส่งออกมาตรฐาน 33 คอลัมน์ หัวตารางตัวพิมพ์ใหญ่ (มี AUTHORITYID) · AUTHORITYID/SETID/LETTERID เป็น "-"
+// · TXNO เป็นรหัสประเภทรายการ 4 หลัก (ไม่ใช่เลขอ้างอิง) · TELEPHONE/EMAIL เป็นค่าเดียวกันทุกแถว
+// · กดเงินตู้ต่างธนาคารตามด้วยรายการ "อื่นๆ" 10 บาทภายในนาทีเดียวกัน · รับโอนต่างธนาคารมีรหัสเครื่อง/ธนาคารต้นทางในช่อง MACHINE*
+// · ธนาคารเจ้าของเครื่องแบบ KKBA (เกียรตินาคินภัทร) · เลขบัญชีต้นทางที่ปิดบังเหลือ 4 หลัก (X1234)
+
+export const TTB_HEADERS = [
+  'AUTHORITYID', 'SETID', 'LETTERID', 'LETTERDATE', 'SEARCHTYPE', 'ACCOUNTNO', 'ACCOUNTNAME', 'BANKCODE', 'SEARCHSTATUS', 'CHECKDATE',
+  'TXNO', 'TXDATE', 'TXTIME', 'TXTYPE', 'FROMACCOUNTNO', 'FROMACCOUNTNAME', 'FROMBANKCODE', 'TOACCOUNTNO', 'TOACCOUNTNAME',
+  'TOBANKCODE', 'TXCHANNEL', 'DEPOSIT', 'WITHDRAWAL', 'BALANCE', 'CHEQUENO', 'BRANCHCODE', 'EMPCODE', 'MACHINECODE',
+  'MACHINEOWNER', 'IPADDRESS', 'TELEPHONE', 'EMAIL', 'NOTE',
+];
+export const TTB_OWNER_NO = '9001112223';
+export const TTB_OWNER_NAME = 'นาย ทดสอบ ทีทีบีสมมติ';
+
+interface TtbOp {
+  date: string;
+  time: string;
+  code: number;
+  type: 'โอน' | 'ถอน' | 'ฝาก' | 'อื่นๆ';
+  channel: 'EBANK' | 'ATM_EBANK_OTHER' | 'OTHER';
+  dir: 'in' | 'out';
+  amount: number;
+  cp?: { account: string; name: string; bank: string };
+  machine?: string;
+  owner?: string;
+  ip?: string;
+  /** ชนิดรายการที่ควรได้ */
+  kind: string;
+}
+
+export function ttbOps(): TtbOp[] {
+  const ops: TtbOp[] = [];
+  const kb = { account: '1230000001', name: 'นาย ต้นทาง กสิกรสมมติ', bank: '004' };
+  for (let d = 1; d <= 9; d++) {
+    const date = `${String(d).padStart(2, '0')}/03/2568`;
+    ops.push({ date, time: '09:10:05', code: 2711, type: 'โอน', channel: 'ATM_EBANK_OTHER', dir: 'in', amount: 3000, cp: kb, machine: `I00000${d}B004B0001`, owner: 'KBNK', kind: 'transfer' });
+    ops.push({ date, time: '12:00:30', code: 2602, type: 'ถอน', channel: 'ATM_EBANK_OTHER', dir: 'out', amount: 1000, machine: 'C101', owner: 'SCBA', kind: 'cash_withdrawal' });
+    // ค่ากดเงินตู้ต่างธนาคาร: ไม่มีคู่บัญชี ไม่มีรหัสเครื่อง ภายในนาทีเดียวกับการถอน
+    ops.push({ date, time: '12:00:58', code: 2682, type: 'อื่นๆ', channel: 'ATM_EBANK_OTHER', dir: 'out', amount: 10, kind: 'fee' });
+    ops.push({ date, time: '18:45:12', code: 2611, type: 'โอน', channel: 'EBANK', dir: 'out', amount: 1500, cp: { account: '4560000004', name: 'นาง ปลายทาง กรุงไทยสมมติ', bank: '006' }, ip: '198.51.100.7', kind: 'transfer' });
+  }
+  ops.push(
+    { date: '10/03/2568', time: '08:30:00', code: 2602, type: 'ถอน', channel: 'ATM_EBANK_OTHER', dir: 'out', amount: 500, machine: 'K10203', owner: 'KTBA', kind: 'cash_withdrawal' },
+    // ยอดกลม ๆ ผ่านช่องทาง OTHER ไม่มีคู่บัญชีและไม่อยู่ใกล้การถอน → ไม่รู้ว่าเป็นอะไร คงเป็น "อื่น ๆ"
+    { date: '10/03/2568', time: '15:00:00', code: 2821, type: 'อื่นๆ', channel: 'OTHER', dir: 'out', amount: 300, kind: 'other' },
+    { date: '11/03/2568', time: '10:20:00', code: 2701, type: 'ฝาก', channel: 'OTHER', dir: 'in', amount: 8000, kind: 'cash_deposit' },
+    { date: '11/03/2568', time: '19:05:44', code: 2711, type: 'โอน', channel: 'ATM_EBANK_OTHER', dir: 'in', amount: 2500, cp: { account: '2010000002', name: 'นางสาว ต้นทาง เกียรติสมมติ', bank: '069' }, machine: 'I000000B069B0009', owner: 'KKBA', kind: 'transfer' },
+    { date: '12/03/2568', time: '07:15:09', code: 2711, type: 'โอน', channel: 'ATM_EBANK_OTHER', dir: 'in', amount: 700, cp: { account: 'X4321', name: 'นาย ปิดบัง เลขบัญชี', bank: '002' }, kind: 'transfer' },
+  );
+  return ops;
+}
+
+export async function ttbLikeFile(): Promise<File> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sheet1');
+  ws.addRow(TTB_HEADERS);
+  const C = (name: string) => TTB_HEADERS.indexOf(name) + 1;
+  const own = { account: TTB_OWNER_NO, name: TTB_OWNER_NAME, bank: '011' };
+  let bal = 2000;
+  for (const op of ttbOps()) {
+    bal = Math.round((bal + (op.dir === 'in' ? op.amount : -op.amount)) * 100) / 100;
+    const from = op.dir === 'in' ? op.cp : own;
+    const to = op.dir === 'in' ? own : op.cp;
+    rowAt(ws, TTB_HEADERS.length, {
+      [C('AUTHORITYID')]: '-', [C('SETID')]: '-', [C('LETTERID')]: '-', [C('LETTERDATE')]: '02/04/2568', [C('SEARCHTYPE')]: 'A',
+      [C('ACCOUNTNO')]: TTB_OWNER_NO, [C('ACCOUNTNAME')]: TTB_OWNER_NAME, [C('BANKCODE')]: '011', [C('SEARCHSTATUS')]: 'F', [C('CHECKDATE')]: '01/04/2568',
+      [C('TXNO')]: String(op.code), [C('TXDATE')]: op.date, [C('TXTIME')]: op.time, [C('TXTYPE')]: op.type,
+      [C('FROMACCOUNTNO')]: from?.account ?? '', [C('FROMACCOUNTNAME')]: from?.name ?? '', [C('FROMBANKCODE')]: from?.bank ?? '',
+      [C('TOACCOUNTNO')]: to?.account ?? '', [C('TOACCOUNTNAME')]: to?.name ?? '', [C('TOBANKCODE')]: to?.bank ?? '',
+      [C('TXCHANNEL')]: op.channel, [C('DEPOSIT')]: op.dir === 'in' ? op.amount : 0, [C('WITHDRAWAL')]: op.dir === 'out' ? op.amount : 0,
+      [C('BALANCE')]: bal, [C('CHEQUENO')]: '', [C('BRANCHCODE')]: '', [C('EMPCODE')]: op.channel === 'EBANK' ? '00000001' : '0001CL01',
+      [C('MACHINECODE')]: op.machine ?? '', [C('MACHINEOWNER')]: op.owner ?? '', [C('IPADDRESS')]: op.ip ?? '',
+      [C('TELEPHONE')]: '0800000001;0800000002', [C('EMAIL')]: 'owner@example.com', [C('NOTE')]: '',
+    });
+  }
+  return toFile(wb, 'ttb-like.xlsx');
+}
+
+// ----------------------------------------------------------------------------------------------
 // ธ.ก.ส.: หัวเอกสารเป็นเซลล์ที่ merge, วันที่เป็น Date ปี พ.ศ., จำนวนเงินคอลัมน์เดียว (ทิศทางดูจากยอดคงเหลือ),
 // มีรายการกลับรายการ (ติดลบ) และท้ายตารางบอกจำนวนรายการ
 

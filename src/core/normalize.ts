@@ -29,7 +29,7 @@ export const BANKS: BankInfo[] = [
   { code: 'CIMBT', nameTh: 'ซีไอเอ็มบี ไทย', bot: '022', aliases: ['cimb', 'cimbt', 'ซีไอเอ็มบี'] },
   { code: 'LHBANK', nameTh: 'แลนด์ แอนด์ เฮ้าส์', bot: '073', aliases: ['lhbank', 'lh bank', 'แลนด์ แอนด์ เฮ้าส์', 'แลนด์แอนด์เฮ้าส์'] },
   { code: 'TISCO', nameTh: 'ทิสโก้', bot: '067', aliases: ['tisco', 'ทิสโก้'] },
-  { code: 'KKP', nameTh: 'เกียรตินาคินภัทร', bot: '069', digits: 10, aliases: ['kkp', 'kiatnakin', 'เกียรตินาคิน'] },
+  { code: 'KKP', nameTh: 'เกียรตินาคินภัทร', bot: '069', digits: 10, aliases: ['kkp', 'kkba', 'kiatnakin', 'เกียรตินาคิน'] },
   { code: 'ICBC', nameTh: 'ไอซีบีซี', bot: '070', aliases: ['icbc', 'ไอซีบีซี'] },
   { code: 'IBANK', nameTh: 'อิสลาม', bot: '066', aliases: ['ibank', 'islamic bank', 'อิสลาม', 'ธนาคารอิสลาม'] },
   { code: 'SME', nameTh: 'เอสเอ็มอี', bot: '098', aliases: ['sme bank', 'sme d', 'เอสเอ็มอี'] },

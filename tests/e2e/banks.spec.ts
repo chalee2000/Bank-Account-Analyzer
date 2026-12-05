@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const gen = resolve(__dirname, '../fixtures/generated');
-const BANK_FILES = ['bank_kbank_like.xlsx', 'bank_std_export_like.xlsx', 'bank_baac_like.xlsx', 'bank_ktb_like.xlsx', 'bank_gsb_like.xlsx', 'bank_kkp_like.pdf'].map((f) => resolve(gen, f));
+const BANK_FILES = ['bank_kbank_like.xlsx', 'bank_std_export_like.xlsx', 'bank_baac_like.xlsx', 'bank_ktb_like.xlsx', 'bank_gsb_like.xlsx', 'bank_ttb_like.xlsx', 'bank_kkp_like.pdf'].map((f) => resolve(gen, f));
 const ENCRYPTED = resolve(__dirname, '../fixtures/static/agile-encrypted.xlsx');
 const shot = (name: string) => resolve(__dirname, 'screenshots', `${test.info().project.name}-${name}.png`);
 
@@ -34,24 +34,24 @@ test('รูปแบบ Statement ของธนาคาร + Excel ที่
   await page.getByRole('button', { name: 'เปิดไฟล์' }).click();
 
   const importBtns = page.locator('button', { hasText: /^นำเข้า [\d,]+ รายการ$/ });
-  await expect(importBtns).toHaveCount(7, { timeout: 60_000 });
+  await expect(importBtns).toHaveCount(8, { timeout: 60_000 });
 
-  // ทั้ง 6 รูปแบบของธนาคารถูกตรวจพบและจับคู่คอลัมน์ให้อัตโนมัติ (รวม PDF ของเกียรตินาคินภัทร)
-  for (const label of ['กสิกรไทย — แยกต้นทาง/ปลายทาง', 'ไฟล์ส่งออกมาตรฐานจากธนาคาร', 'ออมสิน — ไฟล์ส่งออกมาตรฐาน', 'ธ.ก.ส. — รายการเคลื่อนไหวธุรกรรม', 'กรุงไทย — รายการ (ผู้โอน / ผู้รับโอน)', 'เกียรตินาคินภัทร — รายละเอียดการทำธุรกรรมทางบัญชี']) {
+  // ทั้ง 6 รูปแบบของธนาคารถูกตรวจพบและจับคู่คอลัมน์ให้อัตโนมัติ (ไฟล์ส่งออกมาตรฐานของ SCB และทีทีบี, PDF ของเกียรตินาคินภัทร)
+  for (const label of ['กสิกรไทย — แยกต้นทาง/ปลายทาง', 'ไฟล์ส่งออกมาตรฐานจากธนาคาร — ไทยพาณิชย์', 'ไฟล์ส่งออกมาตรฐานจากธนาคาร — ทีทีบี', 'ออมสิน — ไฟล์ส่งออกมาตรฐาน', 'ธ.ก.ส. — รายการเคลื่อนไหวธุรกรรม', 'กรุงไทย — รายการ (ผู้โอน / ผู้รับโอน)', 'เกียรตินาคินภัทร — รายละเอียดการทำธุรกรรมทางบัญชี']) {
     await expect(page.getByText('ตรวจพบรูปแบบ: ' + label)).toBeVisible();
   }
   await page.screenshot({ path: shot('banks-import-ready') });
 
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 8; i++) {
     await importBtns.first().click();
-    await expect(importBtns).toHaveCount(6 - i, { timeout: 60_000 });
+    await expect(importBtns).toHaveCount(7 - i, { timeout: 60_000 });
   }
-  await expect(page.getByText('ไฟล์ในคดีนี้ (7)')).toBeVisible();
+  await expect(page.getByText('ไฟล์ในคดีนี้ (8)')).toBeVisible();
 
-  // ภาพรวม: 6 + 60 + 8 + 6 + 22 + 9 + 3 = 114 ธุรกรรม (แถวเปิดบัญชียอด 0 และแถวสรุปท้ายตารางไม่นับ)
+  // ภาพรวม: 6 + 60 + 8 + 6 + 22 + 41 + 9 + 3 = 155 ธุรกรรม (แถวเปิดบัญชียอด 0 และแถวสรุปท้ายตารางไม่นับ)
   await page.getByRole('link', { name: 'ภาพรวม', exact: false }).first().click();
   await expect(page.getByText('ภาพรวมคดี')).toBeVisible();
-  await expect(page.locator('.kpi').nth(1)).toContainText('114');
+  await expect(page.locator('.kpi').nth(1)).toContainText('155');
   await page.waitForTimeout(600);
   await page.screenshot({ path: shot('banks-dashboard') });
 
@@ -65,10 +65,10 @@ test('รูปแบบ Statement ของธนาคาร + Excel ที่
 
   // หลักฐานเสริม: ค้นหาด้วย IP ที่มากับ statement แล้วเห็นในแผงรายละเอียด
   await page.goto('/#/transactions?q=203.0.113.45');
-  const summary = await page.getByText(/จาก 114 รายการ/).first().innerText();
+  const summary = await page.getByText(/จาก 155 รายการ/).first().innerText();
   const shown = Number(summary.split(' ')[0]!.replace(/,/g, ''));
   expect(shown).toBeGreaterThan(0);
-  expect(shown).toBeLessThan(114);
+  expect(shown).toBeLessThan(155);
   await page.locator('.vt-row.clickable').first().click();
   await expect(page.getByText('หลักฐานเสริมจาก Statement')).toBeVisible();
   await expect(page.locator('.inspector').getByText('203.0.113.45')).toBeVisible();
