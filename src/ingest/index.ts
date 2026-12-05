@@ -2,6 +2,7 @@
 import { sha256Hex } from './hash';
 import { readCsv } from './csv';
 import { tableFromItems, type TextItem } from './tableFromItems';
+import { tableFromKnownLayout } from './pdfLayouts';
 import type { RawTable } from './types';
 
 export type SourceKind = 'csv' | 'xlsx' | 'pdf' | 'image' | 'xls' | 'unknown';
@@ -90,7 +91,8 @@ export async function readStatementFile(file: File, opts: ReadOptions = {}): Pro
     const scanned = avgChars < 40;
     const mode = opts.ocr ?? 'auto';
     if (!scanned && mode !== 'force') {
-      const { table } = tableFromItems(ex.items, 'pdf-text');
+      // ผังหน้าของธนาคารที่รู้จัก (หัวตารางหลายบรรทัด/ชื่อขึ้นบรรทัดใหม่) ก่อน แล้วจึงแบ่งคอลัมน์แบบทั่วไป
+      const table = tableFromKnownLayout(ex.items, 'pdf-text')?.table ?? tableFromItems(ex.items, 'pdf-text').table;
       return { ...base, tables: [table], notes: [`PDF ${ex.pages} หน้า (ข้อความเลือกได้)`] };
     }
     if (mode === 'off') {
@@ -108,7 +110,7 @@ export async function readStatementFile(file: File, opts: ReadOptions = {}): Pro
       canvas.width = canvas.height = 0; // คืนหน่วยความจำ (สำคัญบน iPhone)
       page.cleanup();
     }
-    const { table } = tableFromItems(all, 'pdf-ocr');
+    const table = tableFromKnownLayout(all, 'pdf-ocr')?.table ?? tableFromItems(all, 'pdf-ocr').table;
     return { ...base, tables: [table], notes: [`OCR ${doc.numPages} หน้า — ตรวจแก้ค่าที่ความมั่นใจต่ำก่อนนำเข้า`] };
   }
 

@@ -23,7 +23,7 @@ export interface PartyCols {
 }
 
 /** รูปแบบ statement ของธนาคารที่ระบบรู้จัก (ดู formats.ts) */
-export type FormatId = 'std-export' | 'gsb-export' | 'from-to-statement' | 'baac-detail' | 'ktb-statement';
+export type FormatId = 'std-export' | 'gsb-export' | 'from-to-statement' | 'baac-detail' | 'ktb-statement' | 'kkp-statement';
 
 export interface ColumnMapping {
   /** index ของแถวหัวตารางใน RawTable.rows (-1 = ไม่มีหัวตาราง) */

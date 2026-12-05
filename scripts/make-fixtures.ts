@@ -1,6 +1,6 @@
 // สร้างไฟล์ Statement สังเคราะห์ (ข้อมูลสมมติทั้งหมด) หลายรูปแบบ เพื่อทดสอบการนำเข้าแบบ end-to-end
 //   npm run fixtures   →  tests/fixtures/generated/
-// รูปแบบที่สร้าง: CSV UTF-8 (พ.ศ.), XLSX, CSV Windows-874 (หัวตารางอังกฤษ), PDF ข้อความ, CSV Dr/Cr เรียงใหม่→เก่า, CSV เลขไทย,
+// รูปแบบที่สร้าง: CSV UTF-8 (พ.ศ.), XLSX, CSV Windows-874 (หัวตารางอังกฤษ), PDF ข้อความ, PDF แบบเกียรตินาคินภัทร, CSV Dr/Cr เรียงใหม่→เก่า, CSV เลขไทย,
 // PDF สแกน (ภาพ), PNG (OCR) และไฟล์ใหญ่ 20,000 แถวสำหรับทดสอบประสิทธิภาพ
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
@@ -110,6 +110,13 @@ const page = await browser.newPage();
   await page.setContent(statementHtml(byKey.B3!, 30), { waitUntil: 'load' });
   await page.evaluate(() => document.fonts.ready);
   await page.pdf({ path: resolve(out, 'B3_ktb_text.pdf'), format: 'A4', printBackground: true });
+}
+// เกียรตินาคินภัทร: PDF แนวนอน หัวตาราง 3 บรรทัด + ชื่อที่ขึ้นบรรทัดใหม่ (ผังเดียวกับ tests/helpers/kkpSample.ts ข้อมูลสมมติ)
+{
+  const { kkpHtml } = await import('../tests/helpers/kkpSample');
+  await page.setContent(kkpHtml(fontCss), { waitUntil: 'load' });
+  await page.evaluate(() => document.fonts.ready);
+  await page.pdf({ path: resolve(out, 'bank_kkp_like.pdf'), format: 'A4', landscape: true, printBackground: true, preferCSSPageSize: true });
 }
 // E: PDF สแกน (เป็นภาพล้วน ไม่มีข้อความ) — เรนเดอร์ HTML เป็น PNG แล้วฝังในหน้า PDF
 {

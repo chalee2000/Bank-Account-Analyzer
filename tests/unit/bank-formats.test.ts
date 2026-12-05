@@ -11,6 +11,9 @@ import { consolidate } from '../../src/ingest/consolidate';
 import { bankFromBotCode, bankFromCell, normalizeAccountForBank, normalizeBank } from '../../src/core/normalize';
 import { DEFAULT_SETTINGS } from '../../src/core/types';
 import { baacLikeFile, gsbLikeFile, gsbOps, kbankLikeFile, ktbLikeFile, stdExportLikeFile, stdOps } from '../helpers/bankSamples';
+import { KKP_OWNER_NAME, KKP_OWNER_NO, kkpItems, kkpOps } from '../helpers/kkpSample';
+import { KKP_COLUMNS, tableFromKnownLayout } from '../../src/ingest/pdfLayouts';
+import type { TextItem } from '../../src/ingest/tableFromItems';
 
 async function run(file: File, password?: string) {
   const res = await readStatementFile(file, { password });
@@ -170,6 +173,80 @@ describe('ออมสิน (ไฟล์ส่งออกมาตรฐา�
   });
 });
 
+describe('เกียรตินาคินภัทร (PDF หัวตาราง 3 บรรทัด + ชื่อที่ขึ้นบรรทัดใหม่)', () => {
+  const runKkp = (items: TextItem[] = kkpItems()) => {
+    const known = tableFromKnownLayout(items, 'pdf-text')!;
+    const { mapping, owner } = inspectTable(known.table);
+    return { known, table: known.table, mapping, owner, parsed: parseRows(known.table, mapping, 'f_kkp') };
+  };
+
+  it('วางข้อความลงคอลัมน์ตามตำแหน่งหัวคอลัมน์ ชื่อที่แบ่งไว้เหนือ/ใต้แถวกลับเข้าแถวเดิม ไม่เอาหัวเอกสาร/เลขหน้าที่พิมพ์ซ้ำ', () => {
+    const { table } = runKkp();
+    const h = table.rows.findIndex((r) => r[0] === 'No.');
+    expect(table.rows[h]).toEqual([...KKP_COLUMNS]);
+    // หัวเอกสาร (หน้าแรกเท่านั้น) เป็นแถวเซลล์เดียวก่อนหัวตาราง
+    expect(table.rows.slice(0, h).every((r) => r.length === 1)).toBe(true);
+    expect(table.rows.slice(0, h).join(' ')).toContain(KKP_OWNER_NO);
+    const data = table.rows.slice(h + 1);
+    expect(data.map((r) => r[0])).toEqual(kkpOps().map((_, i) => String(i + 1)));
+    expect(table.rows.flat().some((c) => /^Page \d/.test(c))).toBe(false);
+    expect(table.rows.flat().filter((c) => c.includes('Confidential'))).toHaveLength(1); // หัวเอกสารหน้า 2 ไม่ซ้ำเข้ามา
+    const col = (k: (typeof KKP_COLUMNS)[number]) => KKP_COLUMNS.indexOf(k);
+    const loan = data[2]!;
+    expect(loan[col('TO ACCOUNT NO')]).toBe('0000009999000111222');
+    expect(loan[col('TO ACCOUNT NAME')]).toBe('KKP BANK HIRE PURCHASE/PLOAN/HOUSING/SME/POLICY');
+    expect(data[4]![col('TO ACCOUNT NAME')]).toBe('KASIKORNBANK PUBLIC COMPANY LIMITED');
+    expect(data[3]!.slice(col('TO BANK'), col('TO ACCOUNT NAME') + 1)).toEqual(['', '', '']); // ถอนเงินสดที่ตู้ ไม่มีฝั่งปลายทาง
+    expect(data[3]![col('LOCATION')]).toBe('SCBA-T001');
+    expect(data[6]!.slice(col('FROM BANK'), col('FROM ACCOUNT NAME') + 1)).toEqual(['', '', '']); // ดอกเบี้ย ไม่มีฝั่งต้นทาง
+    expect(data[0]!.slice(col('TRANSACTION AMOUNT'), col('CHANNEL') + 1)).toEqual(['5,000.00', '5,000.00', 'ONLINE']);
+  });
+
+  it('ตรวจรูปแบบ — เจ้าของบัญชีจากฝั่งต้นทางของ Debit/ปลายทางของ Credit และข้อมูลจากหัวเอกสาร', () => {
+    const { mapping, owner } = runKkp();
+    expect(mapping.format).toBe('kkp-statement');
+    expect(mapping.amountMode).toBe('drcr-column');
+    expect(owner.formatLabel).toContain('เกียรตินาคินภัทร');
+    expect(owner).toMatchObject({ bank: 'KKP', number: KKP_OWNER_NO, name: KKP_OWNER_NAME, period: 'ตั้งแต่วันที่ 01/01/2024 ถึง 31/12/2024' });
+    expect(owner.meta).toMatchObject({ 'เลขที่หนังสือขอข้อมูล': 'ตช 0027.6/9999', 'ประเภทบัญชี': 'Savings Account', 'สาขา': '9 : Testbranch' });
+    expect(owner.notes).toBeUndefined();
+  });
+
+  it('ทิศทางจาก TRAN TYPE · จัดประเภทจากช่องทางและฝั่งคู่โอน · ยอดคงเหลือต่อเนื่อง', () => {
+    const { parsed } = runKkp();
+    expect(parsed.stats.skipped).toEqual([]);
+    expect(parsed.rows.map((r) => r.kind)).toEqual(kkpOps().map((o) => o.kind));
+    expect(parsed.rows.map((r) => r.direction)).toEqual(kkpOps().map((o) => (o.type === 'Credit' ? 'in' : 'out')));
+    expect(parsed.stats.balanceChecked).toBe(kkpOps().length - 1);
+    expect(parsed.stats.balanceMismatches).toBe(0);
+    // ตัวย่อธนาคารแบบ KKP (KBAN / AYUD / AGRI) → รหัสของแอป
+    expect(parsed.rows.map((r) => r.cp.bank)).toEqual(['KBANK', 'KTB', 'KKP', undefined, 'KBANK', undefined, undefined, 'BAY', 'BAAC']);
+    expect(parsed.rows[2]!.cp).toMatchObject({ number: '0000009999000111222', name: 'KKP BANK HIRE PURCHASE/PLOAN/HOUSING/SME/POLICY' });
+    expect(parsed.rows[3]!.extra).toMatchObject({ atmId: 'SCBA-T001', atmBank: 'ไทยพาณิชย์' });
+    expect(parsed.rows[3]!.location).toBe('SCBA-T001');
+    expect(new Date(parsed.rows[0]!.ts).toISOString()).toBe('2024-01-05T09:15:20.000Z');
+  });
+
+  it('ลำดับรายการ (No.) ขาดช่วง → แจ้งให้ตรวจว่าไฟล์ครบ', () => {
+    const { owner, parsed } = runKkp(kkpItems({ skipNo: 4 }));
+    expect(parsed.rows).toHaveLength(kkpOps().length - 1);
+    expect(owner.notes?.join(' ')).toContain('ขาดช่วง 1 เลข เช่น 4');
+  });
+
+  it('หน้าที่ไม่มีหัวตารางใช้ตำแหน่งคอลัมน์ของหน้าก่อน; ข้อความที่ไม่อยู่ในแถวใดแจ้งไว้ ไม่ปนเข้ารายการ', () => {
+    const items = kkpItems().filter((i) => !(i.page === 2 && i.y > 120 && i.y < 135));
+    const { table, parsed } = runKkp(items);
+    expect(parsed.rows).toHaveLength(kkpOps().length);
+    expect(parsed.stats.balanceMismatches).toBe(0);
+    expect(table.notes?.join(' ')).toMatch(/ไม่อยู่ในแถวรายการใด/);
+  });
+
+  it('PDF ที่ไม่ใช่ผังนี้ → ไม่อ่านด้วยผังเฉพาะ (ใช้วิธีทั่วไป)', () => {
+    const it = (str: string, x: number, y: number): TextItem => ({ str, x, y, w: str.length * 5, h: 9, page: 1 });
+    expect(tableFromKnownLayout([it('วันที่', 30, 50), it('รายการ', 120, 50), it('ถอน', 300, 50), it('ฝาก', 360, 50), it('ยอดคงเหลือ', 420, 50), it('01/03/2567', 30, 64), it('โอน', 120, 64), it('100.00', 300, 64), it('900.00', 420, 64)], 'pdf-text')).toBeNull();
+  });
+});
+
 describe('ธ.ก.ส. (จำนวนเงินคอลัมน์เดียว ทิศทางดูจากยอดคงเหลือ)', () => {
   it('อ่านหัวเอกสารที่เซลล์ merge: ชื่อไม่ปนที่อยู่ และเก็บข้อมูลบัญชีเป็น meta', async () => {
     const { mapping, owner } = await run(await baacLikeFile());
@@ -286,11 +363,17 @@ describe('ตัวช่วยรหัสธนาคาร / เลขบั�
     expect(bankFromCell('ธนาคารสมมติ')).toBe('ธนาคารสมมติ');
     expect(bankFromCell('  ')).toBeUndefined();
     expect(normalizeBank('KBNK')).toBe('KBANK'); // รหัสเจ้าของตู้ ATM
+    // ตัวย่อธนาคารในรายการของเกียรตินาคินภัทร
+    expect(bankFromCell('KBAN')).toBe('KBANK');
+    expect(bankFromCell('AYUD')).toBe('BAY');
+    expect(bankFromCell('AGRI')).toBe('BAAC');
+    expect(normalizeBank('SCBA-T001')).toBe('SCB'); // รหัสตู้ที่นำหน้าด้วยตัวย่อธนาคารเจ้าของตู้
   });
 
   it('เติม 0 นำหน้าเฉพาะเลขล้วนที่สั้นกว่าหลักมาตรฐาน 1–3 หลัก', () => {
     expect(normalizeAccountForBank('20123456789', 'GSB')).toMatchObject({ number: '020123456789', padded: true });
     expect(normalizeAccountForBank('228900265', 'KBANK')).toMatchObject({ number: '0228900265', padded: true });
+    expect(normalizeAccountForBank('20111222', 'KKP')).toMatchObject({ number: '0020111222', padded: true });
     expect(normalizeAccountForBank('0228900265', 'KBANK')?.padded).toBeUndefined();
     expect(normalizeAccountForBank('12345', 'KBANK')?.number).toBe('12345'); // สั้นเกินไป ไม่เดา
     expect(normalizeAccountForBank('1234567890', undefined)?.number).toBe('1234567890'); // ไม่รู้ธนาคาร ไม่เติม

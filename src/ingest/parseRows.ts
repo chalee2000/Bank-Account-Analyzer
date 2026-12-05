@@ -288,6 +288,11 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
     let cpFrom = readParty(row, mapping.cpFrom, onPad);
     const cpTo = readParty(row, mapping.cpTo, onPad);
     let extra = readEvidence(row, mapping);
+    if (mapping.format === 'kkp-statement' && location && /\b(atm|cdm|adm)\b/i.test(channel ?? '')) {
+      // เกียรตินาคินภัทร: ช่อง LOCATION ของรายการตู้ คือรหัสตู้ (เช่น SCBA-xxxx — ตัวอักษรนำหน้าบอกธนาคารเจ้าของตู้)
+      const owner = normalizeBank(location.split(/[-\s]/)[0]);
+      extra = { ...extra, atmId: location.slice(0, 120), ...(owner ? { atmBank: bankDisplay(owner) } : {}) };
+    }
     if (mapping.format === 'baac-detail') {
       const info = parseBaacDetails(description);
       reference ??= info.reference;
@@ -473,7 +478,10 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
 
     const kind = flags.includes('reversal')
       ? 'other'
-      : (formatKind(mapping.format, { description: d.description, direction: d.direction, hasCpAccount: !!d.cp.number, extra: d.extra })
+      : (formatKind(mapping.format, {
+          description: d.description, direction: d.direction, hasCpAccount: !!d.cp.number, extra: d.extra,
+          cpName: d.cp.name, channel: d.channel, ts: d.ts,
+        })
         ?? classifyKind(d.direction, d.textForKind));
     if (!d.hasTime) noTime++;
     const hasCpId = !!(d.cp.number || d.cp.name);

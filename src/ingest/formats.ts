@@ -7,9 +7,10 @@
 //  - from-to-statement รายการเดินบัญชีที่มีคอลัมน์ต้นทาง/ปลายทาง + ถอน/ฝาก แยกกัน เช่น กสิกรไทย
 //  - baac-detail       รายการเคลื่อนไหวธุรกรรมของ ธ.ก.ส. (จำนวนเงินคอลัมน์เดียว ทิศทางดูจากยอดคงเหลือ)
 //  - ktb-statement     รายการของกรุงไทย (จำนวนเงินคอลัมน์เดียว ทิศทางดูจากฝั่งผู้โอน/ผู้รับโอน)
+//  - kkp-statement     PDF "รายละเอียดการทำธุรกรรมทางบัญชี" ของเกียรตินาคินภัทร (TRAN TYPE Credit/Debit + FROM/TO) — อ่านตารางด้วย pdfLayouts.ts
 
 import type { EvidenceKey, TxnExtra, TxnKind } from '../core/types';
-import { bankFromBotCode, normalizeAccountForBank, normalizeBank } from '../core/normalize';
+import { bankFromBotCode, bankFromCell, normalizeAccountForBank, normalizeBank } from '../core/normalize';
 import { normalizeHeader } from './text';
 import type { ColumnMapping, FormatId, OwnerSuggestion, PartyCols, RawTable } from './types';
 
@@ -258,6 +259,88 @@ function matchKtb(rows: string[][], r: number, h: string[]): FormatMatch | null 
 }
 
 // ---------------------------------------------------------------------------------------------
+// เกียรตินาคินภัทร (ตารางจาก PDF ที่ pdfLayouts.ts สร้าง: หัวคอลัมน์ภาษาอังกฤษตามต้นฉบับ)
+
+const KKP_REQUIRED = ['trandate', 'trantype', 'frombank', 'fromaccountno', 'tobank', 'toaccountno', 'transactionamount', 'balance'];
+
+function matchKkp(rows: string[][], r: number, h: string[]): FormatMatch | null {
+  if (!KKP_REQUIRED.every((k) => h.includes(k))) return null;
+  const at = (k: string) => {
+    const i = h.indexOf(k);
+    return i < 0 ? undefined : i;
+  };
+  const mapping: ColumnMapping = {
+    ...baseMapping(r, 'kkp-statement'),
+    amountMode: 'drcr-column',
+    date: at('trandate'),
+    time: at('trantime'),
+    drcr: at('trantype'),
+    amount: at('transactionamount'),
+    balance: at('balance'),
+    // ไม่มีช่องคำอธิบายรายการ — ใช้ช่องทาง (ONLINE/ATM) เป็นคำอธิบาย และสาขาต่อท้าย
+    description: at('channel'),
+    channel: at('channel'),
+    extra: [at('branch')].filter(nonEmpty),
+    location: at('location'),
+    cpFrom: { bank: at('frombank'), account: at('fromaccountno'), name: at('fromaccountname') },
+    cpTo: { bank: at('tobank'), account: at('toaccountno'), name: at('toaccountname') },
+    evidence: compactCols({ branch: at('branch') }),
+  };
+  // บัญชีเจ้าของ = ฝั่งต้นทางของรายการ Debit และฝั่งปลายทางของรายการ Credit (ที่พบบ่อยที่สุด)
+  const counts = new Map<string, { n: number; bank?: string; account: string }>();
+  const nos: number[] = [];
+  for (let i = r + 1; i < rows.length; i++) {
+    const row = rows[i]!;
+    const no = cellAt(row, at('no'));
+    if (/^\d+$/.test(no)) nos.push(Number(no));
+    const type = cellAt(row, mapping.drcr).toLowerCase();
+    const side = type.startsWith('debit') ? mapping.cpFrom! : type.startsWith('credit') ? mapping.cpTo! : null;
+    const account = side ? cellAt(row, side.account).replace(/\D/g, '') : '';
+    if (!account) continue;
+    const bank = bankFromCell(cellAt(row, side!.bank));
+    const key = `${bank ?? ''}|${account}`;
+    const cur = counts.get(key) ?? { n: 0, bank, account };
+    cur.n++;
+    counts.set(key, cur);
+  }
+  const top = [...counts.values()].sort((a, b) => b.n - a.n)[0];
+  const meta: Record<string, string> = {};
+  let period: string | undefined;
+  for (let i = 0; i < r; i++) {
+    const line = (rows[i] ?? []).join(' ').replace(/\s+/g, ' ');
+    const per = line.match(/(ตั้งแต่วันที่|ระหว่างวันที่)\s*(\d{1,2}\/\d{1,2}\/\d{4})\s*(ถึง|-)\s*(\d{1,2}\/\d{1,2}\/\d{4})/);
+    if (per) period = `${per[1]} ${per[2]} ถึง ${per[4]}`;
+    const letter = line.match(/\d{1,2}\/\d{1,2}\/\d{4}\s+([ก-๙.]{1,6}\s*\d[\d.]*\/\d+)\s*$/);
+    if (letter) meta['เลขที่หนังสือขอข้อมูล'] = letter[1]!.replace(/^([ก-๙.]+)\s*/, '$1 ');
+    const type = line.match(/ประเภทบัญชี\s*(.+?)\s*(?:สาขา|$)/);
+    if (type?.[1]) meta['ประเภทบัญชี'] = type[1];
+    const branch = line.match(/สาขา\s*(.+)$/);
+    if (branch?.[1]) meta['สาขา'] = branch[1].trim();
+  }
+  const notes: string[] = [];
+  // ช่อง No. เป็นลำดับรายการของธนาคาร — เลขขาดช่วง = หน้า/แถวที่อ่านไม่ได้หรือไฟล์ไม่ครบ
+  const missing: number[] = [];
+  for (let k = 1; k < nos.length; k++) for (let n = nos[k - 1]! + 1; n < nos[k]! && missing.length < 50; n++) missing.push(n);
+  if (missing.length) {
+    notes.push(`ลำดับรายการ (No.) ขาดช่วง ${missing.length}${missing.length >= 50 ? '+' : ''} เลข เช่น ${missing.slice(0, 8).join(', ')} — ตรวจว่าไฟล์ครบทุกหน้า`);
+  }
+  const ownerBank = top?.bank ?? 'KKP';
+  return {
+    id: 'kkp-statement',
+    label: 'เกียรตินาคินภัทร — รายละเอียดการทำธุรกรรมทางบัญชี (TRAN TYPE / FROM / TO)',
+    mapping,
+    owner: {
+      bank: ownerBank,
+      number: top ? normalizeAccountForBank(top.account, ownerBank)?.number : undefined,
+      period,
+      meta: Object.keys(meta).length ? meta : undefined,
+      notes: notes.length ? notes : undefined,
+    },
+    score: 100 + h.filter(Boolean).length,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // รายการเดินบัญชีแบบต้นทาง/ปลายทาง (กสิกรไทย)
 
 const KBANK_CHANNEL_RE = /k\s*plus|k\s*shop|make\s*by\s*kbank|kbank/i;
@@ -320,7 +403,7 @@ export function detectFormat(table: RawTable): FormatMatch | null {
   for (let r = 0; r < Math.min(rows.length, SCAN_ROWS); r++) {
     const h = rows[r]!.map(normalizeHeader);
     if (h.filter(Boolean).length < 4) continue;
-    const m = matchStdExport(rows, r, h) ?? matchBaac(rows, r, h) ?? matchKtb(rows, r, h) ?? matchFromTo(rows, r, h);
+    const m = matchStdExport(rows, r, h) ?? matchBaac(rows, r, h) ?? matchKtb(rows, r, h) ?? matchKkp(rows, r, h) ?? matchFromTo(rows, r, h);
     if (m) return m;
   }
   return null;
@@ -333,6 +416,11 @@ export interface KindInput {
   /** มีเลขบัญชีคู่โอนฝั่งตรงข้ามเจ้าของ (ขาเข้า = ต้นทาง, ขาออก = ปลายทาง) */
   hasCpAccount: boolean;
   extra?: TxnExtra;
+  /** ชื่อคู่โอน (ถ้ามี) */
+  cpName?: string;
+  channel?: string;
+  /** เวลารายการ (ms) */
+  ts?: number;
 }
 
 /** ประเภทรายการที่ธนาคารระบุเป็นรหัสตายตัว ซึ่ง regex ทั่วไปจัดผิด */
@@ -340,6 +428,7 @@ export function formatKind(format: FormatId | undefined, k: KindInput): TxnKind 
   // ไฟล์ส่งออกมาตรฐาน: "อื่นๆ" = ค่าธรรมเนียม/รายการระบบ ไม่ใช่การถอนเงินสด แม้ผ่านช่องทาง ATM
   if (format === 'std-export' && /^อื่น/.test(k.description.trim())) return 'other';
   if (format === 'gsb-export') return gsbKind(k);
+  if (format === 'kkp-statement') return kkpKind(k);
   return undefined;
 }
 
@@ -359,6 +448,30 @@ function gsbKind(k: KindInput): TxnKind | undefined {
   if (k.extra?.atmBank) return k.direction === 'out' ? 'cash_withdrawal' : 'cash_deposit';
   if (!k.extra?.atmId) return k.direction === 'out' ? 'payment' : 'other';
   return undefined;
+}
+
+/** ชื่อบัญชีปลายทางที่เป็นบัญชีสินเชื่อของธนาคาร (เช่น "KKP BANK HIRE PURCHASE/PLOAN/HOUSING/SME/POLICY") */
+const LOAN_NAME_RE = /hire\s*purchase|\bploan\b|\bloan\b|housing|สินเชื่อ|เช่าซื้อ/i;
+
+/**
+ * เกียรตินาคินภัทร: ไม่มีช่องคำอธิบายรายการ จึงจัดประเภทจากช่องทางและฝั่งคู่โอน
+ *  - ช่องทาง ATM/CDM = เงินสด
+ *  - มีคู่โอน = โอนเงิน ยกเว้นขาออกไปบัญชีสินเชื่อของธนาคาร = ชำระเงิน (ผ่อนสินเชื่อ)
+ *  - ขาเข้าไม่มีคู่โอน ลงวันที่ 30 มิ.ย. หรือ 31 ธ.ค. = ดอกเบี้ยเงินฝาก (ธนาคารจ่ายปีละสองครั้ง) ที่เหลือเป็นรายการอื่น
+ *  - ขาออกไม่มีคู่โอน = ชำระเงินที่ไม่ระบุบัญชีปลายทาง
+ */
+function kkpKind(k: KindInput): TxnKind {
+  if (/\b(atm|cdm|adm)\b/i.test(k.channel ?? '')) return k.direction === 'out' ? 'cash_withdrawal' : 'cash_deposit';
+  if (k.hasCpAccount || k.cpName) {
+    return k.direction === 'out' && LOAN_NAME_RE.test(k.cpName ?? '') ? 'payment' : 'transfer';
+  }
+  if (k.direction === 'out') return 'payment';
+  if (k.ts !== undefined) {
+    const d = new Date(k.ts); // เวลาในแอปเก็บแบบ wall-clock ใน UTC
+    const md = (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+    if (md === 630 || md === 1231) return 'interest';
+  }
+  return 'other';
 }
 
 /** ค่าในช่องรหัสเครื่องที่เป็นชื่อระบบ ไม่ใช่รหัสตู้/เครื่องจริง (เช่น ออมสินใส่ "BATCH" หรือ "tomcat JDBC driver") */
