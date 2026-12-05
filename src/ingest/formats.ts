@@ -3,11 +3,12 @@
 //
 // รูปแบบที่รองรับ (ตรวจกับไฟล์ตัวอย่างจริงที่ผู้ใช้ให้มา):
 //  - std-export        ไฟล์ส่งออกมาตรฐานที่ธนาคารส่งให้เจ้าหน้าที่ (หัวตาราง setid, letterid, txdate, fromaccountno …) เช่น SCB
+//  - gsb-export        ไฟล์ส่งออกมาตรฐานของออมสิน (รหัสธนาคาร 030): ช่อง txtype มีแค่ ฝาก/ถอน ส่วนชนิดรายการอยู่ในรหัสช่อง note
 //  - from-to-statement รายการเดินบัญชีที่มีคอลัมน์ต้นทาง/ปลายทาง + ถอน/ฝาก แยกกัน เช่น กสิกรไทย
 //  - baac-detail       รายการเคลื่อนไหวธุรกรรมของ ธ.ก.ส. (จำนวนเงินคอลัมน์เดียว ทิศทางดูจากยอดคงเหลือ)
 //  - ktb-statement     รายการของกรุงไทย (จำนวนเงินคอลัมน์เดียว ทิศทางดูจากฝั่งผู้โอน/ผู้รับโอน)
 
-import type { EvidenceKey, TxnKind } from '../core/types';
+import type { EvidenceKey, TxnExtra, TxnKind } from '../core/types';
 import { bankFromBotCode, normalizeAccountForBank, normalizeBank } from '../core/normalize';
 import { normalizeHeader } from './text';
 import type { ColumnMapping, FormatId, OwnerSuggestion, PartyCols, RawTable } from './types';
@@ -120,6 +121,29 @@ function matchStdExport(rows: string[][], r: number, h: string[]): FormatMatch |
   const notes: string[] = [];
   if (owners.size > 1) {
     notes.push(`ไฟล์นี้มีรายการของ ${owners.size} บัญชี (คอลัมน์ accountno) — นำเข้าเป็นบัญชีเดียวจะปะปนกัน แนะนำแยกไฟล์ต่อบัญชีก่อนนำเข้า`);
+  }
+
+  // ออมสิน: txtype มีแค่ "ฝาก"/"ถอน" (ไม่บอกว่าเป็นเงินสดหรือโอน) — ต่อรหัสรายการจากช่อง note ไว้ท้ายคำอธิบาย
+  // แล้วจัดประเภทจากโครงสร้างของแถว (มีบัญชีคู่โอนหรือไม่ ตู้ของธนาคารใด) ใน formatKind
+  if (bank === 'GSB') {
+    const note = at('note');
+    if (note !== undefined) mapping.extra = [note];
+    mapping.format = 'gsb-export';
+    const checked = cellAt(first ?? [], at('checkdate'));
+    if (checked) meta['วันที่ธนาคารตรวจค้นข้อมูล (checkdate)'] = checked;
+    return {
+      id: 'gsb-export',
+      label: 'ออมสิน — ไฟล์ส่งออกมาตรฐาน (accountno / txdate / fromaccountno … + รหัสรายการ)',
+      mapping,
+      owner: {
+        bank,
+        number: acct?.number,
+        name: cellAt(first ?? [], at('accountname')) || undefined,
+        meta: Object.keys(meta).length ? meta : undefined,
+        notes: notes.length ? notes : undefined,
+      },
+      score: 100 + h.filter(Boolean).length,
+    };
   }
   return {
     id: 'std-export',
@@ -302,11 +326,59 @@ export function detectFormat(table: RawTable): FormatMatch | null {
   return null;
 }
 
+/** ข้อมูลของแถวที่ใช้จัดประเภทตามรูปแบบไฟล์ */
+export interface KindInput {
+  description: string;
+  direction: 'in' | 'out';
+  /** มีเลขบัญชีคู่โอนฝั่งตรงข้ามเจ้าของ (ขาเข้า = ต้นทาง, ขาออก = ปลายทาง) */
+  hasCpAccount: boolean;
+  extra?: TxnExtra;
+}
+
 /** ประเภทรายการที่ธนาคารระบุเป็นรหัสตายตัว ซึ่ง regex ทั่วไปจัดผิด */
-export function formatKind(format: FormatId | undefined, description: string): TxnKind | undefined {
+export function formatKind(format: FormatId | undefined, k: KindInput): TxnKind | undefined {
   // ไฟล์ส่งออกมาตรฐาน: "อื่นๆ" = ค่าธรรมเนียม/รายการระบบ ไม่ใช่การถอนเงินสด แม้ผ่านช่องทาง ATM
-  if (format === 'std-export' && /^อื่น/.test(description.trim())) return 'other';
+  if (format === 'std-export' && /^อื่น/.test(k.description.trim())) return 'other';
+  if (format === 'gsb-export') return gsbKind(k);
   return undefined;
+}
+
+/**
+ * ออมสิน: จัดประเภทจากโครงสร้างของแถวเป็นหลัก ใช้รหัสรายการเฉพาะที่ความหมายชัดจากข้อมูล
+ *  - IIPS ขาเข้า (ในไฟล์ตัวอย่างเป็นยอดหลักสิบบาท ลงวันที่ 30 มิ.ย./31 ธ.ค.) = ดอกเบี้ย · รหัสลงท้าย FE ขาออก (เช่น MASFE 10 บาท คู่กับการกดเงินตู้ต่างธนาคาร) = ค่าธรรมเนียม
+ *  - มีเลขบัญชีคู่โอน = โอนเงิน
+ *  - ไม่มีคู่โอนแต่มีธนาคารเจ้าของตู้ (เช่น MASWC กดเงิน, ATSDC ฝากเงินที่ตู้) = เงินสด
+ *  - ไม่มีคู่โอนและไม่มีรหัสเครื่อง (ระบบ BATCH เช่น CBOFFSW) = ขาออกเป็นการชำระเงินที่ไม่ระบุบัญชีปลายทาง, ขาเข้าเป็นรายการอื่น
+ *  - ที่เหลือ (เช่น ฝากที่เคาน์เตอร์สาขา) ใช้การจัดประเภททั่วไป
+ */
+function gsbKind(k: KindInput): TxnKind | undefined {
+  const code = k.description.match(/\b([A-Z]{3,10})\s*$/)?.[1] ?? '';
+  if (/FE$/.test(code) && k.direction === 'out') return 'fee';
+  if (code === 'IIPS' && k.direction === 'in') return 'interest';
+  if (k.hasCpAccount) return 'transfer';
+  if (k.extra?.atmBank) return k.direction === 'out' ? 'cash_withdrawal' : 'cash_deposit';
+  if (!k.extra?.atmId) return k.direction === 'out' ? 'payment' : 'other';
+  return undefined;
+}
+
+/** ค่าในช่องรหัสเครื่องที่เป็นชื่อระบบ ไม่ใช่รหัสตู้/เครื่องจริง (เช่น ออมสินใส่ "BATCH" หรือ "tomcat JDBC driver") */
+export const MACHINE_PLACEHOLDER_RE = /^(batch|tomcat jdbc driver|jdbc|system|null|n\/a|none|-+)$/i;
+
+/**
+ * ไฟล์ส่งออกบางไฟล์ (พบในออมสิน) มีหลักวินาทีซ้ำกับหลักนาทีทุกแถว เช่น 10:57:57, 13:50:50 — วินาทีจึงใช้ไม่ได้
+ * ตรวจจากช่องเวลาที่มีวินาที ≥ 20 แถว และซ้ำ ≥ 95% (ข้อมูลจริงจะซ้ำโดยบังเอิญราว 1 ใน 60)
+ */
+export function secondsEchoMinutes(rows: string[][], start: number, timeCol: number | undefined): boolean {
+  if (timeCol === undefined) return false;
+  let n = 0;
+  let echo = 0;
+  for (let r = start; r < rows.length; r++) {
+    const m = cellAt(rows[r]!, timeCol).match(/^\d{1,2}[:.](\d{2})[:.](\d{2})$/);
+    if (!m) continue;
+    n++;
+    if (m[1] === m[2]) echo++;
+  }
+  return n >= 20 && echo / n >= 0.95;
 }
 
 /** กรุงไทย: ช่อง "รายการ" ระบุทิศทางของฝาก/ถอน/ชำระ ตรง ๆ (ไม่ใช่การเดาจากข้อความอิสระ) */

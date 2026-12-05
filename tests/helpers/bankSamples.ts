@@ -147,6 +147,89 @@ export async function stdExportLikeFile(opts: { shuffle?: boolean } = {}): Promi
 }
 
 // ----------------------------------------------------------------------------------------------
+// ออมสิน: ไฟล์ส่งออกมาตรฐาน 29 คอลัมน์ (ไม่มี setid/letterid) · txtype มีแค่ ฝาก/ถอน · ชนิดรายการอยู่ในรหัสช่อง note
+// · เลขบัญชีเก็บเป็นตัวเลข (Excel ตัด 0 นำหน้า) ปนกับข้อความ · วันที่/เวลาเป็นข้อความ พ.ศ. และหลักวินาทีซ้ำหลักนาทีทุกแถว
+// · รหัสเครื่องของรายการระบบเป็น "BATCH"/"tomcat JDBC driver" · ดอกเบี้ยลงเวลาตีสองแต่อยู่หลังรายการกลางวันของวันเดียวกัน
+
+export const GSB_HEADERS = [
+  'searchtype', 'accountno', 'accountname', 'bankcode', 'searchstatus', 'checkdate', 'txno', 'txdate', 'txtime', 'txtype',
+  'fromaccountno', 'fromaccountname', 'frombankcode', 'toaccountno', 'toaccountname', 'tobankcode', 'txchannel', 'deposit',
+  'withdrawal', 'balance', 'chequeno', 'branchcode', 'empcode', 'machinecode', 'machineowner', 'ipaddress', 'telephone', 'email', 'note',
+];
+export const GSB_OWNER_NO = 20111222333; // ตัวเลข 11 หลัก — เลขบัญชีออมสินจริงมี 12 หลัก (0 นำหน้าถูกตัด)
+export const GSB_OWNER_NAME = 'นาย ทดสอบ ออมสินสมมติ';
+
+interface GsbOp {
+  date: string; // dd/mm/พ.ศ.
+  hm: string; // HH:MM — ไฟล์จริงเขียนเป็น HH:MM:MM
+  code: string;
+  amount: number;
+  /** ทิศทางในมุมเจ้าของบัญชี */
+  dir: 'in' | 'out';
+  cp?: { account: ExcelJS.CellValue; bank?: string; name?: string };
+  machine?: string;
+  owner?: string;
+  branch?: string;
+}
+
+/** รายการตามลำดับในไฟล์ (ลำดับที่ธนาคารผ่านรายการ) พร้อมชนิดที่ควรได้ */
+export function gsbOps(): (GsbOp & { kind: string })[] {
+  const ops: (GsbOp & { kind: string })[] = [
+    { date: '29/06/2569', hm: '09:05', code: 'PPSDTR', amount: 5000, dir: 'in', cp: { account: 921000111, bank: '004' }, machine: 'I100001B004B1262', owner: 'KBNK', branch: '000592', kind: 'transfer' },
+    { date: '29/06/2569', hm: '09:30', code: 'MPPOFFSW', amount: 1200, dir: 'out', cp: { account: '0811111111', bank: '004' }, machine: 'BATCH', branch: '009790', kind: 'transfer' },
+    { date: '29/06/2569', hm: '10:15', code: 'MPPONSW', amount: 300, dir: 'out', cp: { account: 20999888777, bank: '030', name: 'นางสาว ปลายทาง ออมสิน' }, machine: 'tomcat JDBC driver', branch: '009790', kind: 'transfer' },
+    { date: '29/06/2569', hm: '12:40', code: 'MASWC', amount: 2000, dir: 'out', machine: 'T091B030B326G262', owner: 'GSB', branch: '000326', kind: 'cash_withdrawal' },
+    { date: '29/06/2569', hm: '18:20', code: 'MASWC', amount: 1000, dir: 'out', machine: 'S0001B004', owner: 'KBNK', branch: '000592', kind: 'cash_withdrawal' },
+    { date: '29/06/2569', hm: '18:20', code: 'MASFE', amount: 10, dir: 'out', machine: 'S0001B004', owner: 'KBNK', branch: '000592', kind: 'fee' },
+    { date: '30/06/2569', hm: '08:10', code: 'ATSDC', amount: 3000, dir: 'in', machine: 'T091B030B326G262', owner: 'GSB', branch: '000326', kind: 'cash_deposit' },
+    { date: '30/06/2569', hm: '11:45', code: 'CBOFFSW', amount: 359, dir: 'out', machine: 'BATCH', branch: '009790', kind: 'payment' },
+    { date: '30/06/2569', hm: '14:05', code: 'ORSDC', amount: 19940, dir: 'in', cp: { account: 0 }, machine: 'K305501', owner: 'KTBA', branch: '000592', kind: 'cash_deposit' },
+    { date: '30/06/2569', hm: '02:55', code: 'IIPS', amount: 11.82, dir: 'in', machine: 'BATCH', branch: '009122', kind: 'interest' },
+    { date: '01/07/2569', hm: '10:00', code: 'SDCA', amount: 50000, dir: 'in', machine: '640B4807_36', branch: '000331', kind: 'cash_deposit' },
+    { date: '01/07/2569', hm: '10:30', code: 'MPPOFFSW', amount: 40000, dir: 'out', cp: { account: 7012345678, bank: '014' }, machine: 'Batch', branch: '009790', kind: 'transfer' },
+  ];
+  // รายการโอนเข้า-ออกเพิ่มให้มีแถวพอสำหรับตรวจรูปแบบเวลา
+  for (let i = 0; i < 10; i++) {
+    const inbound = i % 2 === 0;
+    ops.push({
+      date: '02/07/2569', hm: `${String(9 + i).padStart(2, '0')}:${String(7 + i * 3).padStart(2, '0')}`, code: inbound ? 'PPSDTR' : 'MPPOFFSW',
+      amount: 500 + i * 100, dir: inbound ? 'in' : 'out', cp: { account: 6022233344, bank: '006' },
+      machine: inbound ? `I2000${i}0B006B1118` : 'BATCH', owner: inbound ? 'KTBA' : undefined, branch: inbound ? '000592' : '009790', kind: 'transfer',
+    });
+  }
+  return ops;
+}
+
+export async function gsbLikeFile(): Promise<File> {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Worksheet');
+  ws.addRow(GSB_HEADERS);
+  const C = (name: string) => GSB_HEADERS.indexOf(name) + 1;
+  let bal = 10000;
+  gsbOps().forEach((op, i) => {
+    bal = Math.round((bal + (op.dir === 'in' ? op.amount : -op.amount)) * 100) / 100;
+    const [hh, mm] = op.hm.split(':');
+    const own = { account: i % 3 === 2 ? '0' + GSB_OWNER_NO : GSB_OWNER_NO, bank: '030', name: GSB_OWNER_NAME };
+    const from = op.dir === 'in' ? op.cp : own;
+    const to = op.dir === 'in' ? own : op.cp;
+    const cells: Record<number, ExcelJS.CellValue> = {
+      [C('searchtype')]: 'A', [C('accountno')]: GSB_OWNER_NO, [C('accountname')]: GSB_OWNER_NAME, [C('bankcode')]: '030',
+      [C('searchstatus')]: 'F', [C('checkdate')]: '15/09/2569', [C('txno')]: 3600 + i, [C('txdate')]: op.date,
+      [C('txtime')]: `${hh}:${mm}:${mm}`, [C('txtype')]: op.dir === 'in' ? 'ฝาก' : 'ถอน',
+      [C('fromaccountno')]: from?.account ?? null, [C('fromaccountname')]: from?.name ?? null, [C('frombankcode')]: from?.bank ?? null,
+      [C('toaccountno')]: to?.account ?? null, [C('toaccountname')]: to?.name ?? null, [C('tobankcode')]: to?.bank ?? null,
+      [C(op.dir === 'in' ? 'deposit' : 'withdrawal')]: op.amount, [C('balance')]: bal,
+      [C('branchcode')]: op.branch ?? null, [C('empcode')]: 919038, [C('machinecode')]: op.machine ?? null,
+      [C('machineowner')]: op.owner ?? null, [C('note')]: op.code,
+    };
+    const row = rowAt(ws, GSB_HEADERS.length, cells);
+    // ไฟล์จริงตั้งรูปแบบเซลล์เป็นข้อความ (@) แต่ค่าที่เก็บเป็นตัวเลข
+    for (const k of ['accountno', 'fromaccountno', 'toaccountno', 'deposit', 'withdrawal', 'balance', 'txno', 'empcode']) row.getCell(C(k)).numFmt = '@';
+  });
+  return toFile(wb, 'gsb-like.xlsx');
+}
+
+// ----------------------------------------------------------------------------------------------
 // ธ.ก.ส.: หัวเอกสารเป็นเซลล์ที่ merge, วันที่เป็น Date ปี พ.ศ., จำนวนเงินคอลัมน์เดียว (ทิศทางดูจากยอดคงเหลือ),
 // มีรายการกลับรายการ (ติดลบ) และท้ายตารางบอกจำนวนรายการ
 

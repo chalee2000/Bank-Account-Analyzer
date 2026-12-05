@@ -8,7 +8,7 @@ import {
 import type { EvidenceKey, TxnExtra, TxnKind } from '../core/types';
 import { classifyHeader } from './detectColumns';
 import { parseBaacDetails } from './details';
-import { formatDirection, formatKind } from './formats';
+import { formatDirection, formatKind, MACHINE_PLACEHOLDER_RE, secondsEchoMinutes } from './formats';
 import type {
   ColumnMapping, CounterpartyRef, ParseResult, PartyCols, RawTable, SkippedRow, StatementRow,
 } from './types';
@@ -100,6 +100,22 @@ function readParty(row: string[], cols: PartyCols | undefined, onPad: () => void
   return { number: acct?.number, name, bank, inferred: false };
 }
 
+/** จำนวนจุดที่ยอดคงเหลือไม่ต่อเนื่องตามลำดับที่ให้มา (เฉพาะแถวที่รู้ยอดและทิศทางแล้ว; ผ่อน 0.50 บาทเผื่อไฟล์ที่ปัดยอดเป็นบาทเต็ม) */
+function balanceBreaks(list: Draft[], opening: number | undefined): number {
+  let prev = opening;
+  let n = 0;
+  for (const d of list) {
+    if (d.amount !== null && d.direction !== null && d.balance !== undefined && prev !== undefined) {
+      if (Math.abs(prev + (d.direction === 'in' ? d.amount : -d.amount) - d.balance) > 0.5001) n++;
+    }
+    if (d.balance !== undefined) prev = d.balance;
+  }
+  return n;
+}
+
+/** จำนวนจุดที่เวลาย้อนกลับเมื่อไล่ตามลำดับที่ให้มา */
+const outOfTimeOrder = (list: Draft[]): number => list.reduce((n, d, i) => n + (i && d.ts < list[i - 1]!.ts ? 1 : 0), 0);
+
 /** หลักฐานเสริมรายแถว (IP, ตู้ ATM, พิกัด ฯลฯ) */
 function readEvidence(row: string[], mapping: ColumnMapping): TxnExtra | undefined {
   if (!mapping.evidence) return undefined;
@@ -108,6 +124,7 @@ function readEvidence(row: string[], mapping: ColumnMapping): TxnExtra | undefin
     let v = cell(row, col);
     if (!v) continue;
     if ((k === 'lat' || k === 'lng') && Number(v) === 0) continue; // พิกัด 0,0 = ไม่มีข้อมูล
+    if (k === 'atmId' && MACHINE_PLACEHOLDER_RE.test(v)) continue; // ชื่อระบบ (BATCH ฯลฯ) ไม่ใช่รหัสเครื่อง — ไม่ให้รายการนับพันดูเหมือนใช้ตู้เดียวกัน
     if (k === 'atmBank') {
       const b = normalizeBank(v);
       v = b ? bankDisplay(b) : v;
@@ -134,6 +151,15 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
     skipped.push({ row: r + 1, reason, text: rows[r]!.filter(Boolean).join(' | ').slice(0, 140) });
 
   const descCols = [mapping.description, ...(mapping.extra ?? [])].filter((c): c is number => c !== undefined);
+  // หลักวินาทีซ้ำหลักนาทีทุกแถว (ความผิดพลาดของไฟล์ส่งออก) → ใช้เวลาถึงหลักนาที
+  const dropSeconds = secondsEchoMinutes(rows, start, mapping.time);
+  if (dropSeconds) {
+    notes.push('เวลาในไฟล์นี้มีหลักวินาทีซ้ำกับหลักนาทีทุกแถว (เช่น 10:57:57) ซึ่งเป็นความผิดพลาดของไฟล์ส่งออก — ระบบใช้เวลาถึงหลักนาที (วินาทีเป็น 00) ไม่ควรอ้างอิงวินาทีจากไฟล์นี้');
+  }
+  const timeOf = (row: string[]) => {
+    const t = cell(row, mapping.time);
+    return dropSeconds ? t.replace(/^(\d{1,2}[:.]\d{2})[:.]\d{2}$/, '$1') : t;
+  };
 
   for (let r = start; r < rows.length; r++) {
     const row = rows[r]!;
@@ -146,7 +172,7 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
     const joined = row.filter(Boolean).join(' ');
     const dt =
       mapping.date !== undefined
-        ? combineDateAndTime(cell(row, mapping.date), cell(row, mapping.time), {
+        ? combineDateAndTime(cell(row, mapping.date), timeOf(row), {
             yearMode: mapping.yearMode,
             dayFirst: mapping.dayFirst,
           })
@@ -327,8 +353,16 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
     else if (b > a) asc++;
   }
   const descendingInput = desc > asc;
-  const ordered = (descendingInput ? [...drafts].reverse() : [...drafts]).sort((a, b) => a.ts - b.ts); // sort ใน JS เสถียร
+  const posting = descendingInput ? [...drafts].reverse() : [...drafts];
+  let ordered = [...posting].sort((a, b) => a.ts - b.ts); // sort ใน JS เสถียร
   if (descendingInput) warnings.push('ไฟล์เรียงจากใหม่ไปเก่า — จัดเรียงใหม่ตามเวลาแล้ว');
+  // ยอดคงเหลือต่อเนื่องตาม "ลำดับการผ่านรายการ" ของธนาคาร (ลำดับในไฟล์) ไม่ใช่ตามเวลาเสมอ — เช่น ดอกเบี้ยที่ระบบลงรายการ
+  // พร้อมเวลาตอนตีสองแต่อยู่ท้ายวันในไฟล์ ถ้าลำดับในไฟล์ต่อเนื่องกว่า ใช้ลำดับนั้นตรวจยอด แล้วค่อยเรียงผลตามเวลา
+  const postingOrderUsed = ordered.some((d, i) => d !== posting[i]) && balanceBreaks(posting, openingBalance) < balanceBreaks(ordered, openingBalance);
+  if (postingOrderUsed) {
+    ordered = posting;
+    notes.push(`ลำดับรายการในไฟล์ (ลำดับที่ธนาคารผ่านรายการ) ไม่ตรงกับเวลาที่บันทึก ${outOfTimeOrder(posting)} จุด แต่ยอดคงเหลือต่อเนื่องตามลำดับในไฟล์ — ตรวจยอดคงเหลือตามลำดับในไฟล์ (มักเป็นรายการของระบบ เช่น ดอกเบี้ย ที่บันทึกเวลาประมวลผล)`);
+  }
 
   // ---- เติมทิศทาง/ยอดที่ขาดจากยอดคงเหลือ แล้วจึงใช้คำสำคัญ ----
   let prevBal = openingBalance;
@@ -437,7 +471,10 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
       if (usedGuess) d.cp.inferred = true;
     }
 
-    const kind = flags.includes('reversal') ? 'other' : (formatKind(mapping.format, d.description) ?? classifyKind(d.direction, d.textForKind));
+    const kind = flags.includes('reversal')
+      ? 'other'
+      : (formatKind(mapping.format, { description: d.description, direction: d.direction, hasCpAccount: !!d.cp.number, extra: d.extra })
+        ?? classifyKind(d.direction, d.textForKind));
     if (!d.hasTime) noTime++;
     const hasCpId = !!(d.cp.number || d.cp.name);
     if (!hasCpId && kind === 'transfer') noCounterparty++;
@@ -479,6 +516,12 @@ export function parseRows(table: RawTable, mapping: ColumnMapping, fileId: strin
   }
   if (paddedAccounts > 0) {
     notes.push(`เติมเลข 0 นำหน้าเลขบัญชีคู่โอน ${paddedAccounts} รายการให้ครบหลักของธนาคาร (Excel ตัด 0 นำหน้าเมื่อเก็บเลขบัญชีเป็นตัวเลข)`);
+  }
+
+  // ตรวจยอดตามลำดับในไฟล์แล้ว — ผลลัพธ์ยังเรียงตามเวลาเหมือนไฟล์อื่น (sort เสถียร: เวลาเท่ากันคงลำดับในไฟล์)
+  if (postingOrderUsed) {
+    out.sort((a, b) => a.ts - b.ts);
+    out.forEach((r, i) => { r.seq = i; });
   }
 
   return {

@@ -1,4 +1,4 @@
-// ทดสอบการอ่าน statement ตามรูปแบบจริงของ กสิกรไทย / ไฟล์ส่งออกมาตรฐาน (SCB) / ธ.ก.ส. / กรุงไทย
+// ทดสอบการอ่าน statement ตามรูปแบบจริงของ กสิกรไทย / ไฟล์ส่งออกมาตรฐาน (SCB) / ออมสิน / ธ.ก.ส. / กรุงไทย
 // ใช้ไฟล์สังเคราะห์ที่จำลองโครงสร้างและความแปลกของไฟล์จริง (ดู tests/helpers/bankSamples.ts)
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { parseBaacDetails } from '../../src/ingest/details';
 import { consolidate } from '../../src/ingest/consolidate';
 import { bankFromBotCode, bankFromCell, normalizeAccountForBank, normalizeBank } from '../../src/core/normalize';
 import { DEFAULT_SETTINGS } from '../../src/core/types';
-import { baacLikeFile, kbankLikeFile, ktbLikeFile, stdExportLikeFile, stdOps } from '../helpers/bankSamples';
+import { baacLikeFile, gsbLikeFile, gsbOps, kbankLikeFile, ktbLikeFile, stdExportLikeFile, stdOps } from '../helpers/bankSamples';
 
 async function run(file: File, password?: string) {
   const res = await readStatementFile(file, { password });
@@ -107,6 +107,66 @@ describe('ไฟล์ส่งออกมาตรฐาน (SCB)', () => {
     // ไฟล์ที่จำนวนเงินมีสตางค์ ไม่ใช่เคสปัดบาทเต็ม — ตรวจผ่านการอ่าน kbank ที่ยอด 0.75 ตรงเป๊ะ
     const { parsed } = await run(await kbankLikeFile());
     expect(parsed.stats.notes.join(' ')).not.toContain('บาทเต็ม');
+  });
+});
+
+describe('ออมสิน (ไฟล์ส่งออกมาตรฐาน + รหัสรายการในช่อง note)', () => {
+  it('ตรวจรูปแบบออมสินจากรหัสธนาคาร 030 และเจ้าของบัญชี 12 หลัก', async () => {
+    const { mapping, owner } = await run(await gsbLikeFile());
+    expect(mapping.format).toBe('gsb-export');
+    expect(owner.formatLabel).toContain('ออมสิน');
+    expect(owner).toMatchObject({ bank: 'GSB', number: '020111222333', name: 'นาย ทดสอบ ออมสินสมมติ' });
+    expect(owner.meta?.['วันที่ธนาคารตรวจค้นข้อมูล (checkdate)']).toBe('15/09/2569');
+  });
+
+  it('จัดประเภทจากโครงสร้างของแถว: "ฝาก/ถอน" ไม่ถูกนับเป็นเงินสดทั้งหมด', async () => {
+    const { parsed } = await run(await gsbLikeFile());
+    const byCode = (code: string) => parsed.rows.filter((r) => r.description?.endsWith(code));
+    expect(parsed.rows).toHaveLength(gsbOps().length);
+    // ผลรวมตามชนิดตรงกับที่ไฟล์สังเคราะห์กำหนด
+    const want = gsbOps().reduce<Record<string, number>>((m, o) => ((m[o.kind] = (m[o.kind] ?? 0) + 1), m), {});
+    const got = parsed.rows.reduce<Record<string, number>>((m, r) => ((m[r.kind] = (m[r.kind] ?? 0) + 1), m), {});
+    expect(got).toEqual(want);
+    expect(byCode('MASWC').map((r) => r.kind)).toEqual(['cash_withdrawal', 'cash_withdrawal']);
+    expect(byCode('MASFE')[0]).toMatchObject({ kind: 'fee', amount: 10, direction: 'out' });
+    expect(byCode('IIPS')[0]).toMatchObject({ kind: 'interest', amount: 11.82, direction: 'in' });
+    expect(byCode('CBOFFSW')[0]!.kind).toBe('payment'); // ออกทางระบบ ไม่มีบัญชีปลายทาง — ไม่ใช่ถอนเงินสด
+    expect(byCode('ORSDC')[0]!.kind).toBe('cash_deposit'); // เลขบัญชีต้นทางเป็น 0 + ตู้ของกรุงไทย
+    expect(parsed.rows[0]!.description).toBe('ฝาก PPSDTR');
+  });
+
+  it('คู่บัญชี: เติม 0 ตามจำนวนหลักของธนาคาร และรู้ธนาคารจากรหัสตัวเลข', async () => {
+    const { parsed } = await run(await gsbLikeFile());
+    const [inKbank, outKbank, outGsb] = parsed.rows;
+    expect(inKbank!.cp).toMatchObject({ bank: 'KBANK', number: '0921000111' });
+    expect(outKbank!.cp).toMatchObject({ bank: 'KBANK', number: '0811111111' });
+    expect(outGsb!.cp).toMatchObject({ bank: 'GSB', number: '020999888777', name: 'นางสาว ปลายทาง ออมสิน' });
+  });
+
+  it('รหัสเครื่องที่เป็นชื่อระบบ (BATCH / tomcat JDBC driver) ไม่ถูกเก็บเป็นรหัสตู้ ส่วนตู้จริงเก็บพร้อมธนาคารเจ้าของ', async () => {
+    const { parsed } = await run(await gsbLikeFile());
+    const ids = parsed.rows.map((r) => r.extra?.atmId).filter(Boolean);
+    expect(ids.some((v) => /batch|jdbc/i.test(v!))).toBe(false);
+    const atm = parsed.rows.find((r) => r.description?.endsWith('MASWC'))!;
+    expect(atm.extra).toMatchObject({ atmId: 'T091B030B326G262', atmBank: 'ออมสิน', branch: '000326' });
+  });
+
+  it('หลักวินาทีซ้ำหลักนาทีทุกแถว → ใช้เวลาถึงหลักนาที และแจ้งหมายเหตุ', async () => {
+    const { parsed } = await run(await gsbLikeFile());
+    expect(parsed.rows.every((r) => new Date(r.ts).getUTCSeconds() === 0)).toBe(true);
+    expect(new Date(parsed.rows[0]!.ts).toISOString()).toBe('2026-06-29T09:05:00.000Z');
+    expect(parsed.stats.notes.join(' ')).toContain('หลักวินาทีซ้ำกับหลักนาที');
+  });
+
+  it('ดอกเบี้ยลงเวลาตีสองแต่อยู่ท้ายวันในไฟล์: ตรวจยอดตามลำดับในไฟล์ (ไม่ฟ้องไม่ต่อเนื่อง) และผลยังเรียงตามเวลา', async () => {
+    const { parsed } = await run(await gsbLikeFile());
+    expect(parsed.stats.balanceChecked).toBe(gsbOps().length - 1);
+    expect(parsed.stats.balanceMismatches).toBe(0);
+    expect(parsed.rows.some((r) => r.flags.includes('balance_mismatch'))).toBe(false);
+    const ts = parsed.rows.map((r) => r.ts);
+    expect(ts).toEqual([...ts].sort((a, b) => a - b));
+    expect(parsed.rows.map((r) => r.seq)).toEqual(parsed.rows.map((_, i) => i));
+    expect(parsed.stats.notes.join(' ')).toContain('ลำดับรายการในไฟล์');
   });
 });
 
