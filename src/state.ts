@@ -247,7 +247,10 @@ export async function setAccountNote(id: string, note: AccountNote) {
   const cur = cs.peek();
   if (!cur) return;
   const next = { ...(cur.accountNotes[id] ?? {}), ...note };
-  for (const k of Object.keys(next) as (keyof AccountNote)[]) if (!next[k]) delete next[k];
+  for (const k of Object.keys(next) as (keyof AccountNote)[]) {
+    const v = next[k];
+    if (!v || (Array.isArray(v) && !v.length)) delete next[k];
+  }
   const accountNotes = { ...cur.accountNotes };
   if (Object.keys(next).length) accountNotes[id] = next;
   else delete accountNotes[id];

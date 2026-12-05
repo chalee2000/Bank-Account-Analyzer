@@ -1,13 +1,17 @@
-// ชื่อ-นามสกุล ที่มา และรูปบุคคลของบัญชี — ใช้ทั้งเมนูคลิกขวาบนผังเครือข่ายและแผงรายละเอียดบัญชี
-import { useRef, useState } from 'preact/hooks';
+// ชื่อ-นามสกุล ที่มา รูปบุคคล และประวัติคดีอาญาของบัญชี — ใช้ทั้งเมนูคลิกขวาบนผังเครือข่ายและแผงรายละเอียดบัญชี
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { accounts, cs, notify, setAccountNote } from '../state';
 import { bankDisplay, formatAccountNumber } from '../core/normalize';
-import { draftOf, geoHint, idCardHint, noteOf, phoneHint, type PersonDraft } from '../core/person';
+import {
+  blankCriminal, CRIMINAL_STATUSES, criminalDateHint, draftOf, geoHint, idCardHint, isBlankCriminal, noteOf, phoneHint,
+  type CriminalDraft, type PersonDraft,
+} from '../core/person';
+import { newId, type CriminalStatus } from '../store/model';
 import { imageFileToAvatar } from './avatar';
 import { Field, Modal } from './common';
 import { Icon } from './icons';
 
-export { draftOf, geoHint, idCardHint, noteOf, phoneHint, type PersonDraft } from '../core/person';
+export { draftOf, geoHint, idCardHint, keepUnsavedCriminal, noteOf, phoneHint, savedCriminalIds, type PersonDraft } from '../core/person';
 
 const Hint = ({ h }: { h: { text: string; warn: boolean } | null }) =>
   h ? <span class="tiny" style={{ color: h.warn ? 'var(--warning)' : 'var(--text-3)' }} role={h.warn ? 'alert' : undefined}>{h.text}</span> : null;
@@ -120,7 +124,112 @@ export function PersonFields(props: { draft: PersonDraft; onChange: (d: PersonDr
         />
       </Field>
       <div class="tiny muted">เลขบัตร ชื่อ ที่อยู่ เบอร์โทร พิกัด และรูปเป็นข้อมูลที่ผู้สืบสวนบันทึกจากหลักฐานอื่น ระบบไม่ได้ยืนยันว่าเป็นเจ้าของหรือผู้ใช้บัญชีจริง — ควรระบุที่มาไว้เสมอ · เก็บในเครื่องนี้และในไฟล์คดีเข้ารหัสเท่านั้น</div>
+      <CriminalHistory draft={draft} onChange={props.onChange} onCommit={props.onCommit} />
     </div>
+  );
+}
+
+/** ประวัติคดีอาญา: หลายคดีต่อบุคคล แต่ละคดีมีเลขคดี วันที่ ข้อหา หน่วยงาน สถานะ และผลคดี/ที่มา */
+function CriminalHistory(props: { draft: PersonDraft; onChange: (d: PersonDraft) => void; onCommit?: (d: PersonDraft) => void }) {
+  const { draft } = props;
+  const list = draft.criminal;
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [askDelete, setAskDelete] = useState<string | null>(null);
+
+  // เพิ่มคดีแล้วเลื่อนไปและวางเคอร์เซอร์ที่ช่องแรกของคดีใหม่
+  useEffect(() => {
+    if (!focusId) return;
+    const el = boxRef.current?.querySelector<HTMLInputElement>(`[data-rec="${focusId}"] input`);
+    el?.focus();
+    el?.scrollIntoView?.({ block: 'nearest' });
+    setFocusId(null);
+  }, [focusId]);
+
+  const setRec = (id: string, patch: Partial<CriminalDraft>) =>
+    ({ ...draft, criminal: list.map((r) => (r.id === id ? { ...r, ...patch } : r)) });
+  const edit = (id: string, patch: Partial<CriminalDraft>) => props.onChange(setRec(id, patch));
+  const add = () => {
+    const r = blankCriminal(newId('cr_'));
+    props.onChange({ ...draft, criminal: [...list, r] });
+    setFocusId(r.id);
+  };
+  const remove = (id: string) => {
+    const next = { ...draft, criminal: list.filter((r) => r.id !== id) };
+    setAskDelete(null);
+    props.onChange(next);
+    props.onCommit?.(next);
+  };
+  const commit = () => props.onCommit?.(draft);
+
+  return (
+    <section class="stack tight crime-history" aria-labelledby="crime-history-h" ref={boxRef}>
+      <div class="row">
+        <h4 id="crime-history-h" class="grow">ประวัติคดีอาญา{list.length ? ` (${list.length} คดี)` : ''}</h4>
+        <button type="button" class="btn sm" onClick={add}><Icon name="plus" size={15} />เพิ่มคดี</button>
+      </div>
+      {!list.length && <div class="tiny muted">ยังไม่มีบันทึก — กด “เพิ่มคดี” เมื่อพบประวัติจากหลักฐานหรือระบบทะเบียนประวัติ</div>}
+      {list.map((r, i) => {
+        const date = criminalDateHint(r.date);
+        return (
+          <div key={r.id} class="crime-rec" data-rec={r.id} role="group" aria-label={`คดีที่ ${i + 1}`}>
+            <div class="row">
+              <b class="grow small">คดีที่ {i + 1}</b>
+              {askDelete === r.id ? (
+                <span class="row" role="group" aria-label={`ยืนยันลบคดีที่ ${i + 1}`}>
+                  <span class="tiny" style="color:var(--warning)">ลบคดีนี้?</span>
+                  <button type="button" class="btn sm danger" onClick={() => remove(r.id)}>ลบ</button>
+                  <button type="button" class="btn sm ghost" onClick={() => setAskDelete(null)}>ยกเลิก</button>
+                </span>
+              ) : (
+                <button
+                  type="button" class="btn sm ghost icon" title={`ลบคดีที่ ${i + 1}`} aria-label={`ลบคดีที่ ${i + 1}`}
+                  onClick={() => (isBlankCriminal(r) ? remove(r.id) : setAskDelete(r.id))}
+                ><Icon name="trash" size={15} /></button>
+              )}
+            </div>
+            <div class="crime-grid">
+              <Field label="เลขคดี">
+                <input class="input" value={r.caseNo} placeholder="เช่น คดีอาญาที่ 123/2567" autocomplete="off"
+                  onInput={(e) => edit(r.id, { caseNo: (e.target as HTMLInputElement).value })} onBlur={commit} />
+              </Field>
+              <label class="field">
+                <span>วันที่</span>
+                <input class="input" value={r.date} placeholder="เช่น 12/01/2567" autocomplete="off"
+                  onInput={(e) => edit(r.id, { date: (e.target as HTMLInputElement).value })} onBlur={commit} />
+                <Hint h={date} />
+              </label>
+            </div>
+            <Field label="ข้อหา">
+              <input class="input" value={r.charge} placeholder="เช่น ร่วมกันฉ้อโกงประชาชน / ฟอกเงิน" autocomplete="off"
+                onInput={(e) => edit(r.id, { charge: (e.target as HTMLInputElement).value })} onBlur={commit} />
+            </Field>
+            <div class="crime-grid">
+              <Field label="สถานีตำรวจ / หน่วยงาน">
+                <input class="input" value={r.agency} placeholder="เช่น สภ.สมมติ / ศาลอาญา" autocomplete="off"
+                  onInput={(e) => edit(r.id, { agency: (e.target as HTMLInputElement).value })} onBlur={commit} />
+              </Field>
+              <Field label="สถานะคดี">
+                <select class="select" value={r.status}
+                  onChange={(e) => {
+                    const next = setRec(r.id, { status: (e.target as HTMLSelectElement).value as CriminalStatus | '' });
+                    props.onChange(next);
+                    props.onCommit?.(next);
+                  }}>
+                  <option value="">ไม่ระบุ</option>
+                  {CRIMINAL_STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                </select>
+              </Field>
+            </div>
+            <Field label="ผลคดี / โทษ / ที่มาของข้อมูล">
+              <textarea class="textarea" rows={2} value={r.detail} placeholder="เช่น จำคุก 1 ปี รอลงอาญา · ตามหนังสือ … เลขที่ … ลงวันที่ …"
+                onInput={(e) => edit(r.id, { detail: (e.target as HTMLTextAreaElement).value })} onBlur={commit} />
+            </Field>
+          </div>
+        );
+      })}
+      <div class="tiny muted">ประวัติคดีเป็นข้อมูลประกอบจากแหล่งอื่น ไม่ใช่หลักฐานว่าบุคคลนี้กระทำผิดในเรื่องที่กำลังสืบสวน · คดีที่ยังไม่ถึงที่สุด ต้องสันนิษฐานไว้ก่อนว่าผู้ต้องหา/จำเลยไม่มีความผิด · ไม่ถูกนำไปใช้ในการวิเคราะห์หรือใส่ในรายงานโดยอัตโนมัติ</div>
+    </section>
   );
 }
 

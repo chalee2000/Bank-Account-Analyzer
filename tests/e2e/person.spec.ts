@@ -10,6 +10,9 @@ const NAME = 'นายทดสอบ ภาพบุคคล';
 const ID_CARD = '1234567890121';
 const ADDRESS = '99/9 หมู่ 9 ถนนสมมติ ตำบลทดสอบ อำเภอตัวอย่าง จังหวัดสมมติ 10000';
 const HOST = '.net-canvas [role=img]';
+/** ประวัติคดีสมมติ (เลขคดี/หน่วยงานไม่มีจริง) */
+const CASE_NO = 'คดีอาญาที่ 999/2567';
+const CHARGE = 'ร่วมกันฉ้อโกงประชาชน (ทดสอบ)';
 
 type Pos = Record<string, { x: number; y: number }>;
 
@@ -84,7 +87,7 @@ test('คลิกขวาที่จุดบัญชี → ตั้งช
   const menu = page.locator('.ctx-menu');
   await expect(menu).toBeVisible();
   await page.screenshot({ path: shot('person-menu') });
-  await menu.getByRole('menuitem', { name: /ใส่ข้อมูลบุคคล \(เลขบัตร ชื่อ-นามสกุล ที่อยู่ เบอร์โทร รูป\)/ }).click();
+  await menu.getByRole('menuitem', { name: /ใส่ข้อมูลบุคคล \(เลขบัตร ชื่อ-นามสกุล ที่อยู่ เบอร์โทร รูป ประวัติคดี\)/ }).click();
   const modal = page.getByRole('dialog', { name: 'ข้อมูลบุคคล' });
   await expect(modal).toBeVisible();
   // ลำดับช่อง: เลขบัตรอยู่บนชื่อ, ที่อยู่ใต้ชื่อ, เบอร์โทรใต้ที่อยู่, แล้วพิกัด
@@ -107,6 +110,20 @@ test('คลิกขวาที่จุดบัญชี → ตั้งช
   await expect(modal.getByText('2 เบอร์: 081-234-5678, 02-123-4567')).toBeVisible();
   await modal.getByLabel('พิกัดที่อยู่ (ละติจูด, ลองจิจูด)').fill('https://maps.example/?q=13.7563,100.5018');
   await expect(modal.getByText('ละติจูด 13.756300 · ลองจิจูด 100.501800')).toBeVisible();
+  // ประวัติคดีอาญา: ยังไม่มี → เพิ่มคดี (เคอร์เซอร์ไปที่เลขคดี) แล้วกรอก
+  await expect(modal.getByRole('heading', { name: 'ประวัติคดีอาญา' })).toBeVisible();
+  await modal.getByRole('button', { name: 'เพิ่มคดี' }).click();
+  const rec1 = modal.getByRole('group', { name: 'คดีที่ 1' });
+  await expect(rec1.getByLabel('เลขคดี')).toBeFocused();
+  await rec1.getByLabel('เลขคดี').fill(CASE_NO);
+  await rec1.getByLabel('วันที่').fill('12/01/2024');
+  await expect(rec1.getByText('อ่านเป็น 12 มกราคม 2567')).toBeVisible();
+  await rec1.getByLabel('ข้อหา').fill(CHARGE);
+  await rec1.getByLabel('สถานีตำรวจ / หน่วยงาน').fill('สภ.สมมติ');
+  await rec1.getByLabel('สถานะคดี').selectOption({ label: 'ระหว่างสอบสวน' });
+  // แถวที่ไม่ได้กรอกอะไรไม่ถูกบันทึก
+  await modal.getByRole('button', { name: 'เพิ่มคดี' }).click();
+  await expect(modal.getByRole('heading', { name: 'ประวัติคดีอาญา (2 คดี)' })).toBeVisible();
   const png = await page.evaluate(() => {
     const c = document.createElement('canvas');
     c.width = 120;
@@ -149,6 +166,23 @@ test('คลิกขวาที่จุดบัญชี → ตั้งช
   await expect(panel.getByLabel('เบอร์โทร')).toHaveValue('081-234-5678, 02-123-4567');
   await expect(panel.getByLabel('พิกัดที่อยู่ (ละติจูด, ลองจิจูด)')).toHaveValue('13.756300, 100.501800');
   await page.screenshot({ path: shot('person-panel') });
+  // ประวัติคดีที่บันทึกจากหน้าต่าง: 1 คดี (แถวว่างไม่ถูกเก็บ)
+  await expect(panel.getByRole('heading', { name: 'ประวัติคดีอาญา (1 คดี)' })).toBeVisible();
+  const p1 = panel.getByRole('group', { name: 'คดีที่ 1' });
+  await expect(p1.getByLabel('เลขคดี')).toHaveValue(CASE_NO);
+  await expect(p1.getByLabel('ข้อหา')).toHaveValue(CHARGE);
+  await expect(p1.getByLabel('สถานะคดี')).toHaveValue('investigating');
+  // แผงบันทึกอัตโนมัติ: เพิ่มคดีที่ 2 กรอกข้อหาแล้วออกจากช่อง; แถวใหม่ไม่หายระหว่างบันทึก
+  await panel.getByLabel('ชื่อ-นามสกุล (ใช้แสดงแทนในทุกหน้า)').focus();
+  await panel.getByRole('button', { name: 'เพิ่มคดี' }).click();
+  const p2 = panel.getByRole('group', { name: 'คดีที่ 2' });
+  await expect(p2.getByLabel('เลขคดี')).toBeFocused();
+  await p2.getByLabel('ข้อหา').fill('ฟอกเงิน (ทดสอบ)');
+  await p2.getByLabel('ผลคดี / โทษ / ที่มาของข้อมูล').click();
+  await expect(p2.getByLabel('ข้อหา')).toHaveValue('ฟอกเงิน (ทดสอบ)');
+  await page.waitForTimeout(300); // ให้การบันทึกอัตโนมัติ (IndexedDB) เสร็จก่อนรีโหลด
+  await page.locator('.inspector-body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await page.screenshot({ path: shot('person-criminal') });
 
   // รีโหลดแล้วยังอยู่ (เก็บใน IndexedDB)
   await page.reload();
@@ -160,6 +194,14 @@ test('คลิกขวาที่จุดบัญชี → ตั้งช
   }, [HOST, target!.id]);
   expect(persisted.label.split('\n')[0]).toBe(NAME);
   expect(persisted.photo).toMatch(/^data:image\/jpeg/);
+  // ประวัติคดีทั้งสองยังอยู่หลังรีโหลด → ลบคดีที่ 1 (ต้องยืนยันก่อน) เหลือคดีเดียว
+  await page.mouse.click(target!.x, target!.y);
+  await expect(panel.getByRole('heading', { name: 'ประวัติคดีอาญา (2 คดี)' })).toBeVisible();
+  await expect(panel.getByRole('group', { name: 'คดีที่ 2' }).getByLabel('ข้อหา')).toHaveValue('ฟอกเงิน (ทดสอบ)');
+  await panel.getByRole('button', { name: 'ลบคดีที่ 1' }).click();
+  await panel.getByRole('group', { name: 'ยืนยันลบคดีที่ 1' }).getByRole('button', { name: 'ลบ', exact: true }).click();
+  await expect(panel.getByRole('heading', { name: 'ประวัติคดีอาญา (1 คดี)' })).toBeVisible();
+  await expect(panel.getByRole('group', { name: 'คดีที่ 1' }).getByLabel('ข้อหา')).toHaveValue('ฟอกเงิน (ทดสอบ)');
 
   // รายงาน: ค่าเริ่มต้นไม่มีรูปในภาพผัง → ติ๊กตัวเลือกแล้วมี
   await page.goto('/#/report');

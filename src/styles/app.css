@@ -380,6 +380,11 @@ table.tbl { border-collapse: separate; border-spacing: 0; width: 100%; font-size
 .person-photo-row { display: flex; align-items: center; gap: 14px; padding: 10px; border-radius: var(--radius-sm); border: 1.5px dashed transparent; }
 .person-photo-row.drag { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .person-account { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.crime-history { padding-top: 12px; border-top: 1px solid var(--border); }
+.crime-history h4 { font-size: 14px; }
+.crime-rec { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; border-radius: var(--radius-sm); background: var(--surface-2); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+.crime-rec .input, .crime-rec .select, .crime-rec .textarea { background: var(--surface-1); }
+.crime-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .trace-node { cursor: pointer; }
 .trace-svg text { font-family: var(--font); font-size: 11px; fill: var(--text-2); }
 

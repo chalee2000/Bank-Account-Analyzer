@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'preact/hooks';
-import { draftOf, noteOf, PersonFields, PersonPhoto, type PersonDraft } from './PersonEditor';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { draftOf, keepUnsavedCriminal, noteOf, PersonFields, PersonPhoto, savedCriminalIds, type PersonDraft } from './PersonEditor';
 import { accounts, analysis, cs, derived, go, inspector, labelOf, mergeAccounts, notify, openInspector, patchCase, setAccountNote, txnById } from '../state';
 import { Icon } from './icons';
 import { ComponentBars, COMP_LABELS } from './charts';
@@ -46,7 +46,13 @@ function AccountPanel({ id }: { id: string }) {
   const saved = st.accountNotes[id];
   const [draft, setDraft] = useState<PersonDraft>(() => draftOf(saved));
   // แก้จากที่อื่น (เมนูคลิกขวาบนผัง) → แสดงค่าล่าสุด
-  useEffect(() => setDraft(draftOf(saved)), [saved]);
+  // คดีที่เพิ่งเพิ่ม/กำลังกรอกแต่ยังไม่ถูกบันทึก ไม่หายเมื่อผลการบันทึกครั้งก่อนกลับมา
+  const savedIds = useRef(savedCriminalIds(saved));
+  useEffect(() => {
+    const prev = savedIds.current;
+    savedIds.current = savedCriminalIds(saved);
+    setDraft((cur) => keepUnsavedCriminal(draftOf(saved), cur, prev));
+  }, [saved]);
   if (!a) return <div class="muted">ไม่พบบัญชี</div>;
   const p = res?.profiles[id];
   const m = res?.metrics[id];
@@ -193,7 +199,7 @@ function AccountPanel({ id }: { id: string }) {
 
       {a.kind === 'account' && (
         <section class="stack tight">
-          <h3>บันทึกของผู้สืบสวน: ชื่อ-นามสกุล และรูปบุคคล</h3>
+          <h3>บันทึกของผู้สืบสวน: ชื่อ-นามสกุล รูปบุคคล และประวัติคดีอาญา</h3>
           <PersonFields draft={draft} onChange={setDraft} onCommit={(d) => void setAccountNote(id, noteOf(d))} />
         </section>
       )}

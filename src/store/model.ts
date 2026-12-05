@@ -106,6 +106,27 @@ export interface AccountNote {
   note?: string;
   /** รูปบุคคล: data URL JPEG สี่เหลี่ยมจัตุรัสขนาดเล็ก — ไม่คัดลอกเข้า Account เพื่อไม่ให้ถูกส่งไป worker ทุกครั้งที่วิเคราะห์ */
   photo?: string;
+  /** ประวัติคดีอาญาที่ผู้สืบสวนบันทึกจากแหล่งอื่น (ไม่ใช้ในการวิเคราะห์ ไม่ใส่ในรายงานโดยอัตโนมัติ) */
+  criminal?: CriminalRecord[];
+}
+
+/** สถานะคดี — ค่าที่เก็บ; ป้ายภาษาไทยอยู่ใน core/person.ts */
+export type CriminalStatus = 'warrant' | 'investigating' | 'prosecutor' | 'trial' | 'convicted' | 'dismissed' | 'other';
+
+/** คดีอาญาหนึ่งรายการ — ทุกช่องเป็นข้อความตามที่กรอกจากหลักฐาน (ไม่บังคับครบ) */
+export interface CriminalRecord {
+  id: string;
+  /** เลขคดี เช่น คดีอาญาที่ 123/2567 */
+  caseNo?: string;
+  /** สถานีตำรวจ / หน่วยงาน / ศาล */
+  agency?: string;
+  /** ข้อหา */
+  charge?: string;
+  /** วันที่ (เกิดเหตุ/รับคำร้องทุกข์/จับกุม) ตามที่กรอก */
+  date?: string;
+  status?: CriminalStatus;
+  /** ผลคดี/โทษ และที่มาของข้อมูล */
+  detail?: string;
 }
 
 export function newId(prefix = ''): string {

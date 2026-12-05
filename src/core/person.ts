@@ -1,5 +1,6 @@
-// ข้อมูลบุคคลที่ผู้สืบสวนบันทึกเอง: เลขประจำตัวประชาชน และพิกัดที่อยู่ — ตรวจรูปแบบเพื่อเตือนพิมพ์ผิด (ไม่ได้ยืนยันตัวตน)
-import type { AccountNote } from '../store/model';
+// ข้อมูลบุคคลที่ผู้สืบสวนบันทึกเอง: เลขประจำตัวประชาชน พิกัดที่อยู่ เบอร์โทร และประวัติคดีอาญา — ตรวจรูปแบบเพื่อเตือนพิมพ์ผิด (ไม่ได้ยืนยันตัวตน)
+import type { AccountNote, CriminalRecord, CriminalStatus } from '../store/model';
+import { formatThaiDate, parseDateTime } from './thai';
 
 /** ตัดขีด/ช่องว่างออกจากเลขบัตรประชาชน */
 export const thaiIdDigits = (s: string): string => s.replace(/[\s-]/g, '');
@@ -63,6 +64,61 @@ export function parsePhones(s: string): { ok: string[]; bad: string[] } {
   return { ok, bad };
 }
 
+// ---------- ประวัติคดีอาญา ----------
+
+/** สถานะคดีตามลำดับขั้นตอน — เป็นข้อมูลที่ผู้สืบสวนบันทึก ไม่ใช่ข้อสรุปของระบบ */
+export const CRIMINAL_STATUSES: { value: CriminalStatus; label: string }[] = [
+  { value: 'warrant', label: 'มีหมายจับ (ยังไม่ได้ตัว)' },
+  { value: 'investigating', label: 'ระหว่างสอบสวน' },
+  { value: 'prosecutor', label: 'ส่งพนักงานอัยการ' },
+  { value: 'trial', label: 'ระหว่างพิจารณาของศาล' },
+  { value: 'convicted', label: 'ศาลพิพากษาลงโทษ' },
+  { value: 'dismissed', label: 'ยกฟ้อง / สั่งไม่ฟ้อง' },
+  { value: 'other', label: 'อื่น ๆ (ระบุในผลคดี/ที่มา)' },
+];
+
+/** คดีหนึ่งรายการในหน้าต่างแก้ไข — ทุกช่องเป็นข้อความ */
+export interface CriminalDraft {
+  id: string;
+  caseNo: string;
+  agency: string;
+  charge: string;
+  date: string;
+  status: CriminalStatus | '';
+  detail: string;
+}
+
+export const blankCriminal = (id: string): CriminalDraft => ({ id, caseNo: '', agency: '', charge: '', date: '', status: '', detail: '' });
+
+/** ยังไม่ได้กรอกอะไรเลย — ไม่บันทึก */
+export const isBlankCriminal = (r: CriminalDraft): boolean =>
+  !r.status && ![r.caseNo, r.agency, r.charge, r.date, r.detail].some((v) => v.trim());
+
+const criminalDraftOf = (r: CriminalRecord, i: number): CriminalDraft => ({
+  id: r.id || `cr_${i}`,
+  caseNo: r.caseNo ?? '', agency: r.agency ?? '', charge: r.charge ?? '', date: r.date ?? '',
+  status: CRIMINAL_STATUSES.some((x) => x.value === r.status) ? r.status! : '',
+  detail: r.detail ?? '',
+});
+
+/** ค่าที่บันทึก: ตัดช่องว่าง และไม่เก็บช่องที่ว่าง */
+function criminalRecordOf(r: CriminalDraft): CriminalRecord {
+  const out: CriminalRecord = { id: r.id };
+  for (const k of ['caseNo', 'agency', 'charge', 'date', 'detail'] as const) {
+    const v = r[k].trim();
+    if (v) out[k] = v;
+  }
+  if (r.status) out.status = r.status;
+  return out;
+}
+
+/** คำยืนยันใต้ช่องวันที่: อ่านเป็นวันที่ได้ → แสดงแบบเต็ม พ.ศ. (กัน พ.ศ./ค.ศ. สลับ); อ่านไม่ได้ไม่เตือน เพราะหลักฐานอาจมีแค่ปี */
+export function criminalDateHint(s: string): { text: string; warn: boolean } | null {
+  if (!s.trim()) return null;
+  const p = parseDateTime(s);
+  return p ? { text: 'อ่านเป็น ' + formatThaiDate(p.ts, true), warn: false } : null;
+}
+
 // ---------- ร่างในหน้าต่างแก้ไข (ไม่มีส่วนที่ต้องใช้เบราว์เซอร์ จึงทดสอบแบบ unit ได้) ----------
 
 export interface PersonDraft {
@@ -73,11 +129,26 @@ export interface PersonDraft {
   geo: string;
   note: string;
   photo?: string;
+  criminal: CriminalDraft[];
 }
 
 export const draftOf = (n: AccountNote | undefined): PersonDraft => ({
   idCard: n?.idCard ? formatThaiId(n.idCard) : '', label: n?.label ?? '', address: n?.address ?? '', phone: n?.phone ?? '', geo: n?.geo ?? '', note: n?.note ?? '', photo: n?.photo,
+  criminal: (n?.criminal ?? []).map(criminalDraftOf),
 });
+
+/**
+ * ร่างใหม่จากค่าที่บันทึก (next) โดยคงคดีที่ยังไม่เคยถูกบันทึก (อยู่ใน cur แต่ไม่อยู่ทั้งใน next และใน prevSavedIds) ไว้
+ * — แผงรายละเอียดบัญชีบันทึกทุกครั้งที่ออกจากช่อง ผลการบันทึกที่เริ่มก่อนกด "เพิ่มคดี" หรือก่อนพิมพ์ในคดีใหม่
+ * จึงกลับมาโดยไม่มีคดีนั้น; คดีที่เคยบันทึกแล้วแต่หายจาก next (ถูกลบจากหน้าต่างอื่น) ไม่ถูกดึงกลับมา
+ */
+export function keepUnsavedCriminal(next: PersonDraft, cur: PersonDraft, prevSavedIds: readonly string[]): PersonDraft {
+  const pending = cur.criminal.filter((r) => !prevSavedIds.includes(r.id) && !next.criminal.some((x) => x.id === r.id));
+  return pending.length ? { ...next, criminal: [...next.criminal, ...pending] } : next;
+}
+
+/** id ของคดีที่บันทึกไว้ (ตรงกับ id ใน draftOf) */
+export const savedCriminalIds = (n: AccountNote | undefined): string[] => draftOf(n).criminal.map((r) => r.id);
 
 /** ค่าที่บันทึก: ค่าว่างแปลว่าลบ (setAccountNote ลบคีย์ที่ว่างให้); เลขบัตรครบ 13 หลักเก็บเป็นตัวเลขล้วน, พิกัดที่อ่านได้เก็บแบบมาตรฐาน */
 export const noteOf = (d: PersonDraft): AccountNote => {
@@ -93,6 +164,8 @@ export const noteOf = (d: PersonDraft): AccountNote => {
     geo: ll ? formatLatLng(ll) : d.geo.trim(),
     note: d.note.trim(),
     photo: d.photo ?? '',
+    // คดีที่ว่างทั้งแถวไม่เก็บ; ไม่เหลือเลย → [] (setAccountNote ลบคีย์ให้)
+    criminal: d.criminal.filter((r) => !isBlankCriminal(r)).map(criminalRecordOf),
   };
 };
 
